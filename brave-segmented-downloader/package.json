@@ -1,0 +1,11 @@
+{
+  "name": "brave-segmented-downloader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Extension MV3 tải đa kết nối HTTP Range (OPFS + auto-capture) kèm fixture server và test localhost.",
+  "scripts": {
+    "test": "node --test \"tests/*.test.js\"",
+    "serve:fixture": "node tests/range-server.mjs"
+  }
+}

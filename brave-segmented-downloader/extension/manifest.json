@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Segmented Downloader (Local)",
+  "version": "0.2.0",
+  "description": "Popup tải file: tự bắt link khi bấm tải trên web, tải đa kết nối HTTP Range và lưu vào thư mục Downloads hoặc thư mục bạn chọn (cần native helper local). Mã nguồn local, không mã từ xa.",
+  "minimum_chrome_version": "110",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsW6ZVyBuoOBbn+WEWsLM1aDPeaaK/enKTLsepkw8oPNSIubW9xzm99Wt4UOs3zK7IERLC6MgL3WkLRV7X4ZbkMVW9l+vf5kjSGzbWXdXm99KG170hnhKvv5q/I1Ip6jblbGV0Qtb9wePYHUf3XhARNtw8u32lYmM2BveVII9lsvIfmDkYGLYW+UteK7yZNd3L8fTKCCWBgHIoZYtkltSFNVxDxPkdjhRfxbYwCN71dnKxtL325dxj2fDPbhQ+lMZHrTifufIbVXiyZNbROhn8Cokz1dkQUp/2CRMy4aDvXkFOuLyoVSIqjxtZSRwqL+3lOwWKil164FJ08gGH38/OwIDAQAB",
+  "permissions": ["downloads", "nativeMessaging", "offscreen"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "service-worker.js", "type": "module" },
+  "action": {
+    "default_title": "Mở Segmented Downloader",
+    "default_popup": "manager.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
