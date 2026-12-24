@@ -23,6 +23,7 @@
  */
 
 import {
+  MAX_THREADS,
   buildRangeHeader,
   chooseChunkSize,
   detectDisguisedExecutable,
@@ -668,10 +669,10 @@ export async function downloadSegments({
     throw new Error('Không thể tải: trình duyệt không hỗ trợ fetch.');
   }
 
-  // threads: normalizeThreads đã kẹp 1..8; kẹp lại cho chắc nếu helper đổi hành vi.
+  // threads: normalizeThreads đã kẹp 1..16; kẹp lại cho chắc nếu helper đổi hành vi.
   const normalizedThreads = Number(normalizeThreads(threads));
   const requestedThreads = Number.isFinite(normalizedThreads)
-    ? Math.min(8, Math.max(1, Math.floor(normalizedThreads)))
+    ? Math.min(MAX_THREADS, Math.max(1, Math.floor(normalizedThreads)))
     : DEFAULT_THREADS;
 
   /** @type {number} */
@@ -731,6 +732,8 @@ export async function downloadSegments({
 
   const remainingCount = chunkCount - completedChunks;
   const workerCount = Math.min(requestedThreads, Math.max(0, remainingCount));
+  // Giới hạn worker hoạt động động: tự hạ một nửa khi server báo quá tải (429/503).
+  let activeLimit = workerCount;
 
   // Signal nội bộ: abort khi lỗi một worker, hoặc khi signal bên ngoài abort.
   const runController = new AbortController();
@@ -1008,6 +1011,9 @@ export async function downloadSegments({
       await cancelResponseBody(response);
 
       if (isRetryableStatus(status)) {
+        if ((status === 429 || status === 503) && activeLimit > 1) {
+          activeLimit = Math.max(1, Math.floor(activeLimit / 2));
+        }
         if (retryIndex < maxRetryCount) {
           const waitMs = retryDelayFor(retryIndex);
           retryIndex += 1;
@@ -1027,11 +1033,13 @@ export async function downloadSegments({
    * Một worker: lấy đoạn kế tiếp cho tới khi hết đoạn. Lỗi thật đầu tiên được
    * ghi nhận và abort signal nội bộ để dừng các worker khác.
    *
+   * @param {number} workerIndex Chỉ số worker (0-based).
    * @returns {Promise<void>}
    */
-  const worker = async () => {
+  const worker = async (workerIndex) => {
     for (;;) {
       throwIfStopped();
+      if (workerIndex >= activeLimit) return;
       let index = nextIndex;
       nextIndex += 1;
       while (index < chunkCount && completedSet.has(index)) {
@@ -1060,7 +1068,7 @@ export async function downloadSegments({
   emitProgress();
 
   const workers = [];
-  for (let i = 0; i < workerCount; i += 1) workers.push(worker());
+  for (let i = 0; i < workerCount; i += 1) workers.push(worker(i));
 
   /** @type {PromiseSettledResult<void>[]} */
   let results;

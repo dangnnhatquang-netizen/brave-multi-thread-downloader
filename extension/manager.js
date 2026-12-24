@@ -15,6 +15,7 @@
 import {
   validateHttpUrl,
   normalizeThreads,
+  chooseAutoThreads,
   chooseChunkSize,
   sanitizeFilename,
   isDangerousExtension,
@@ -629,13 +630,17 @@ function updateDangerWarning() {
   }
 }
 
-function describeChunks(totalBytes, threads) {
+function describeChunks(totalBytes, rawThreads, supportsRanges = true) {
   const total = Number(totalBytes);
   if (!Number.isFinite(total) || total <= 0) return '—';
-  const safeThreads = normalizeThreads(threads);
+  const isAuto = rawThreads === 'auto';
+  const safeThreads = isAuto
+    ? chooseAutoThreads(total, supportsRanges)
+    : normalizeThreads(rawThreads);
   const chunkSize = chooseChunkSize(total, safeThreads);
   const chunkCount = Math.max(1, Math.ceil(total / chunkSize));
-  return `${safeThreads} kết nối song song · ${chunkCount} đoạn · mỗi đoạn ${formatBytes(chunkSize)}`;
+  const prefix = isAuto ? `Auto (${safeThreads} kết nối)` : `${safeThreads} kết nối song song`;
+  return `${prefix} · ${chunkCount} đoạn · mỗi đoạn ${formatBytes(chunkSize)}`;
 }
 
 function renderProbeInfo() {
@@ -652,7 +657,8 @@ function renderProbeInfo() {
       : 'Không hỗ trợ (server không chia đoạn)';
   ui.chunkInfo.textContent = describeChunks(
     probe.totalBytes,
-    normalizeThreads(ui.threads.value),
+    ui.threads.value,
+    probe.supportsRanges === true,
   );
   ui.fileInfo.hidden = false;
 }
@@ -1059,7 +1065,8 @@ async function handleStartClick() {
   clearNotice();
 
   const useCookies = ui.sendCookies.checked;
-  const threads = normalizeThreads(ui.threads.value);
+  const rawThreads = ui.threads.value;
+  const threads = rawThreads === 'auto' ? 'auto' : normalizeThreads(rawThreads);
   const reusableProbe =
     state.probe && state.probeUrl === url && state.probeCookies === useCookies
       ? state.probe
@@ -1176,7 +1183,8 @@ function onThreadsChanged() {
   if (!state.probe) return;
   ui.chunkInfo.textContent = describeChunks(
     state.probe.totalBytes,
-    normalizeThreads(ui.threads.value),
+    ui.threads.value,
+    state.probe.supportsRanges === true,
   );
 }
 

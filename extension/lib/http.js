@@ -11,7 +11,7 @@
 /** Smallest allowed number of parallel connections. @type {number} */
 export const MIN_THREADS = 1;
 /** Largest allowed number of parallel connections. @type {number} */
-export const MAX_THREADS = 8;
+export const MAX_THREADS = 16;
 /** Default number of parallel connections. @type {number} */
 export const DEFAULT_THREADS = 4;
 /** Smallest allowed chunk size (256 KiB). @type {number} */
@@ -93,10 +93,10 @@ export function originPatternForUrl(value) {
 /**
  * Normalize a caller-supplied connection count.
  * Non-finite/unparseable values fall back to {@link DEFAULT_THREADS}; finite
- * values are truncated and clamped to [{@link MIN_THREADS}, {@link MAX_THREADS}].
+ * values are truncated and clamped to [{@link MIN_THREADS}, {@link MAX_THREADS}] (1..16).
  *
  * @param {unknown} value Raw value (number or numeric string).
- * @returns {number} Integer in 1..8.
+ * @returns {number} Integer in 1..16.
  */
 export function normalizeThreads(value) {
   let count = NaN;
@@ -107,6 +107,34 @@ export function normalizeThreads(value) {
   }
   if (!Number.isFinite(count)) return DEFAULT_THREADS;
   return Math.min(MAX_THREADS, Math.max(MIN_THREADS, Math.trunc(count)));
+}
+
+const AUTO_THREADS_MIN_BYTES = 10 * 1024 * 1024; // 10 MiB
+const AUTO_THREADS_MAX_BYTES = 1024 * 1024 * 1024; // 1 GiB
+const AUTO_THREADS_LOG_MIN = Math.log2(AUTO_THREADS_MIN_BYTES);
+const AUTO_THREADS_LOG_SPAN = Math.log2(AUTO_THREADS_MAX_BYTES) - AUTO_THREADS_LOG_MIN;
+
+/**
+ * Automatically choose an optimal thread count in 1..16 based on file size and
+ * HTTP Range support:
+ * - `!supportsRanges` or unknown/non-positive size -> 1
+ * - `< 10 MiB` -> 1
+ * - `10 MiB` .. `< 1 GiB` -> smoothly steps through 2, 3, ..., 15 on a log scale
+ * - `>= 1 GiB` -> 16
+ *
+ * @param {unknown} totalBytes File size in bytes.
+ * @param {boolean} [supportsRanges=true] Whether the server supports HTTP Range.
+ * @returns {number} Integer in 1..16.
+ */
+export function chooseAutoThreads(totalBytes, supportsRanges = true) {
+  if (!supportsRanges) return MIN_THREADS;
+  const total = Number(totalBytes);
+  if (!Number.isFinite(total) || total <= 0) return MIN_THREADS;
+  if (total < AUTO_THREADS_MIN_BYTES) return MIN_THREADS;
+  if (total >= AUTO_THREADS_MAX_BYTES) return MAX_THREADS;
+  const ratio = (Math.log2(total) - AUTO_THREADS_LOG_MIN) / AUTO_THREADS_LOG_SPAN;
+  const steps = MAX_THREADS - 2; // 14 steps: 2..15
+  return Math.min(MAX_THREADS - 1, Math.max(2, 2 + Math.floor(ratio * steps)));
 }
 
 /**

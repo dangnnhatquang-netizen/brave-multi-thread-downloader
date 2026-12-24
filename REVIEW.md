@@ -8,14 +8,14 @@ Updated: **2026-12-24** · Version: **v0.4.0** (MV3 Offscreen Document · Multi-
 
 - **Syntax checks (`node --check`):** All JavaScript modules under `extension/` and `extension/lib/` pass cleanly.
 - **Native Helper build (`native-host\build.ps1`):** Compiles cleanly to `SegmentedDownloaderHost.exe` (28,672 bytes, .NET Framework `csc.exe`, 0 warnings/errors).
-- **Unit test suite (`node --test "tests/*.test.js"` on Node 24):** **123/123 pass (0 fail, 0 skipped)** in ~4.8 seconds.
+- **Unit test suite (`node --test "tests/*.test.js"` on Node 24):** **124/124 pass (0 fail, 0 skipped)** in ~4.7 seconds.
 
 ### Test Coverage Breakdown
 
 | Test File | Verified Scope | Status |
 |---|---|---|
-| `tests/http.test.js` | URL validation, `normalizeThreads`, `chooseChunkSize`, `makeSegments`, `parseContentRange`, `parseContentDisposition` (RFC 5987), `sanitizeFilename` (traversal, C0/C1, RLO `U+202E`, zero-width, `CONIN$`/`CONOUT$`), `isDangerousExtension`, `detectDisguisedExecutable` (`MZ` disguised as `.pdf`/`.png`/`.zip`/`.mp4`/`.docx`). | Pass |
-| `tests/download.test.js` | `probeDownload`, `downloadSegments` (out-of-order assembly, concurrency cap, retry/backoff, non-retryable 200/4xx/compressed/mismatch, abort-aware sleep), Pause/Resume (`completedSegments` + `onSegmentComplete`), blocking `MZ` Magic Bytes at offset `0` + skipping when `checkMagicBytes: false`. | Pass |
+| `tests/http.test.js` | URL validation, `normalizeThreads` (`1..16`), `chooseAutoThreads` (monotonic across every step `1..16`), `chooseChunkSize`, `makeSegments`, `parseContentRange`, `parseContentDisposition` (RFC 5987), `sanitizeFilename` (traversal, C0/C1, RLO `U+202E`, zero-width, `CONIN$`/`CONOUT$`), `isDangerousExtension`, `detectDisguisedExecutable` (`MZ` disguised as `.pdf`/`.png`/`.zip`/`.mp4`/`.docx`). | Pass |
+| `tests/download.test.js` | `probeDownload`, `downloadSegments` (out-of-order assembly, concurrency cap up to `MAX_THREADS=16`, retry/backoff, `429`/`503` step-down, non-retryable 200/4xx/compressed/mismatch, abort-aware sleep), Pause/Resume (`completedSegments` + `onSegmentComplete`), blocking `MZ` Magic Bytes at offset `0` + skipping when `checkMagicBytes: false`. | Pass |
 | `tests/fixture.test.js` | Localhost fixture server (`range-server.mjs`: `/file`, `/no-range`, `/blob`, `/sha256`, `If-Range`, per-connection throttle, clean shutdown). | Pass |
 | `tests/native.test.js` | JS Native Messaging adapter (`detectNativeHost`, `validateNativeDir`, `saveFileToNative`, base64 round-trip, abort/disconnect). | Pass |
 | `tests/native-host.test.js` | Real Windows `SegmentedDownloaderHost.exe` process: `ping`, `validateDir` (UNC/relative rejection), sequential `saveChunk` + uniquify `(1)`, overflow/underflow/abort/disconnect cleanup, `moveFile`, **`saveWriteAt` out-of-order + `savePause`/resume + SHA-256 + `.meta.json` cleanup**, **`Zone.Identifier` MOTW on NTFS + `applyMotw: false`**, **`hashFile` SHA-256**, and UNC/missing-file rejection on `hashFile`/`scanFile`. | Pass |

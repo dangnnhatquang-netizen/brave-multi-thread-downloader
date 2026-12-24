@@ -627,8 +627,8 @@ test('downloadSegments: never runs more than `threads` workers at once', async (
   );
 });
 
-test('downloadSegments: clamps threads to 8 and to the number of chunks', async () => {
-  // threads=99 -> normalizeThreads -> 8 workers, 20 chunks available.
+test('downloadSegments: clamps threads to 16 and to the number of chunks', async () => {
+  // threads=99 -> normalizeThreads -> 16 workers, 20 chunks available.
   const sourceA = makeSource(80);
   const runA = createRangeFetch(sourceA, async (call) => {
     await delay(2);
@@ -645,10 +645,10 @@ test('downloadSegments: clamps threads to 8 and to the number of chunks', async 
     retryBaseDelayMs: 1,
     retryMaxDelayMs: 2,
   });
-  assert.equal(resultA.threads, 8, 'threads clamp to MAX_THREADS=8');
+  assert.equal(resultA.threads, 16, 'threads clamp to MAX_THREADS=16');
   assert.equal(resultA.chunkCount, 20);
   assert.equal(runA.calls.length, 20);
-  assert.equal(runA.stats.maxActive, 8);
+  assert.equal(runA.stats.maxActive, 16);
   assert.deepEqual(fakeA.data, sourceA);
 
   // threads=8 but only 2 chunks -> 2 workers, summary.threads reflects workers.

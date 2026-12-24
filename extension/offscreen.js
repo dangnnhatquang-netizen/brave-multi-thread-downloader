@@ -19,6 +19,7 @@
 import {
   validateHttpUrl,
   normalizeThreads,
+  chooseAutoThreads,
   chooseChunkSize,
   sanitizeFilename,
   isDangerousExtension,
@@ -560,7 +561,10 @@ async function runTask(task) {
       throw new Error('Server không hỗ trợ chia đoạn (HTTP Range).');
     }
 
-    const threads = normalizeThreads(task.threads);
+    const threads =
+      task.autoThreads === true
+        ? chooseAutoThreads(total, probe.supportsRanges === true)
+        : normalizeThreads(task.threads);
     const effectiveChunkSize =
       isResuming && task.chunkSize > 0
         ? task.chunkSize
@@ -829,7 +833,8 @@ function handleStartDownload(payload) {
     return { ok: false, error: safeDetail(error, '') || INVALID_URL_MESSAGE };
   }
 
-  const threads = normalizeThreads(options.threads);
+  const autoThreads = options.threads === 'auto' || options.threads === undefined;
+  const threads = autoThreads ? chooseAutoThreads(options.probe?.totalBytes, options.probe?.supportsRanges === true) : normalizeThreads(options.threads);
   const chunkSize =
     Number.isFinite(options.chunkSize) && options.chunkSize > 0
       ? Math.floor(options.chunkSize)
@@ -873,6 +878,7 @@ function handleStartDownload(payload) {
     securityOptions,
     scanStatus: '',
     scanMessage: '',
+    autoThreads,
     threads,
     chunkSize,
     useCookies,

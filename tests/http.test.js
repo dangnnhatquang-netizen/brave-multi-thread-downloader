@@ -18,6 +18,7 @@ import {
   validateHttpUrl,
   originPatternForUrl,
   normalizeThreads,
+  chooseAutoThreads,
   parseContentRange,
   parseContentDisposition,
   sanitizeFilename,
@@ -39,7 +40,7 @@ const GIB = 1024 * MIB;
 
 test('constants match the contract', () => {
   assert.equal(MIN_THREADS, 1);
-  assert.equal(MAX_THREADS, 8);
+  assert.equal(MAX_THREADS, 16);
   assert.equal(DEFAULT_THREADS, 4);
   assert.equal(MIN_CHUNK_SIZE, 256 * KIB);
   assert.equal(MAX_CHUNK_SIZE, 8 * MIB);
@@ -135,22 +136,61 @@ test('originPatternForUrl builds protocol//host/* without port, null when invali
 /* normalizeThreads                                                           */
 /* -------------------------------------------------------------------------- */
 
-test('normalizeThreads truncates and clamps finite values into 1..8', () => {
+test('normalizeThreads truncates and clamps finite values into 1..16', () => {
   assert.equal(normalizeThreads(1), 1);
   assert.equal(normalizeThreads(8), 8);
+  assert.equal(normalizeThreads(16), 16);
   assert.equal(normalizeThreads(4), 4);
-  assert.equal(normalizeThreads(9), 8);
-  assert.equal(normalizeThreads(99), 8);
-  assert.equal(normalizeThreads(1000), 8);
+  assert.equal(normalizeThreads(17), 16);
+  assert.equal(normalizeThreads(99), 16);
+  assert.equal(normalizeThreads(1000), 16);
   assert.equal(normalizeThreads(0), 1);
   assert.equal(normalizeThreads(-5), 1);
   assert.equal(normalizeThreads(4.9), 4);
   assert.equal(normalizeThreads(1.9), 1);
-  assert.equal(normalizeThreads(8.9), 8);
+  assert.equal(normalizeThreads(16.9), 16);
   assert.equal(normalizeThreads('4.9'), 4);
   assert.equal(normalizeThreads(' 3 '), 3);
   assert.equal(normalizeThreads('0'), 1);
-  assert.equal(normalizeThreads('99'), 8);
+  assert.equal(normalizeThreads('99'), 16);
+});
+
+test('chooseAutoThreads smoothly maps file sizes across every step 1..16', () => {
+  const MIB = 1024 * 1024;
+  const GIB = 1024 * MIB;
+
+  // No Range support or unknown/non-positive size -> 1
+  assert.equal(chooseAutoThreads(500 * MIB, false), 1);
+  assert.equal(chooseAutoThreads(2 * GIB, false), 1);
+  assert.equal(chooseAutoThreads(0, true), 1);
+  assert.equal(chooseAutoThreads(-10, true), 1);
+  assert.equal(chooseAutoThreads(NaN, true), 1);
+  assert.equal(chooseAutoThreads(null, true), 1);
+
+  // Under 10 MiB -> 1
+  assert.equal(chooseAutoThreads(1, true), 1);
+  assert.equal(chooseAutoThreads(10 * MIB - 1, true), 1);
+
+  // 10 MiB .. < 1 GiB -> monotonic progression covering every integer 2..15
+  assert.equal(chooseAutoThreads(10 * MIB, true), 2);
+  const seen = new Set();
+  let prev = 1;
+  for (let i = 0; i <= 200; i += 1) {
+    const size = Math.floor(10 * MIB * (1024 / 10) ** (i / 200));
+    if (size >= GIB) break;
+    const t = chooseAutoThreads(size, true);
+    assert.ok(t >= prev, `expected monotonic increase at ${size}: got ${t} < ${prev}`);
+    assert.ok(t >= 2 && t <= 15, `expected 2..15 for ${size}, got ${t}`);
+    seen.add(t);
+    prev = t;
+  }
+  for (let n = 2; n <= 15; n += 1) {
+    assert.equal(seen.has(n), true, `expected chooseAutoThreads to reach step ${n}`);
+  }
+
+  // >= 1 GiB -> 16
+  assert.equal(chooseAutoThreads(GIB, true), 16);
+  assert.equal(chooseAutoThreads(5 * GIB, true), 16);
 });
 
 test('normalizeThreads falls back to DEFAULT_THREADS for non-finite/unparseable values', () => {
@@ -497,12 +537,12 @@ test('chooseChunkSize rounds to 64 KiB and clamps to [MIN_CHUNK_SIZE, MAX_CHUNK_
 });
 
 test('chooseChunkSize normalizes threads before computing', () => {
-  assert.equal(chooseChunkSize(64 * MIB, 99), chooseChunkSize(64 * MIB, 8));
-  assert.equal(chooseChunkSize(64 * MIB, 99), 2 * MIB);
+  assert.equal(chooseChunkSize(64 * MIB, 99), chooseChunkSize(64 * MIB, 16));
+  assert.equal(chooseChunkSize(64 * MIB, 99), 1 * MIB);
   assert.equal(chooseChunkSize(64 * MIB, 0), chooseChunkSize(64 * MIB, 1));
   assert.equal(chooseChunkSize(64 * MIB, 0), MAX_CHUNK_SIZE);
   assert.equal(chooseChunkSize(64 * MIB, 'abc'), chooseChunkSize(64 * MIB, 4));
-  assert.equal(chooseChunkSize(64 * MIB, '8'), chooseChunkSize(64 * MIB, 8));
+  assert.equal(chooseChunkSize(64 * MIB, '16'), chooseChunkSize(64 * MIB, 16));
 });
 
 /* -------------------------------------------------------------------------- */

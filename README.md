@@ -22,7 +22,7 @@
 
 - **Platform:** Brave or Chromium-based browsers (`minimum_chrome_version: "110"`, Manifest V3).
 - **Automatic Download Capture:** When you click an `http://` or `https://` download link on the web, the extension cancels the browser's default download and opens the `manager.html` popup with the URL pre-filled.
-- **Background Multi-Threaded Engine:** All HTTP Range downloading (`1`–`8` connections per file, up to `3` concurrent files with automatic queueing) runs inside `extension/offscreen.js`, so **closing the popup, switching tabs, or minimizing Brave will not pause or cancel downloads**.
+- **Background Multi-Threaded Engine:** All HTTP Range downloading (`Auto (1–16)` or manual `1`–`16` connections per file with automatic step-down on HTTP `429`/`503`, up to `3` concurrent files with automatic queueing) runs inside `extension/offscreen.js`, so **closing the popup, switching tabs, or minimizing Brave will not pause or cancel downloads**.
 - **3 Save Modes (depending on your configuration):**
   1. **File System Access API** (`brave://flags/#file-system-access-api`): No external script required; pick the save location once when starting a download, then write chunks directly to disk.
   2. **Default OPFS:** No flags and no `native-host` needed; downloads 100% into OPFS, then exports to your Downloads folder via `chrome.downloads.download`.
@@ -122,7 +122,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native-host\uninstall.ps1
 
 ## 5. Quick Usage Guide
 
-- **Start a download:** Click any `http(s)` download link on the web (auto-filled into **URL file cần tải**) or open the toolbar popup and paste a URL → pick **Số kết nối** (`1`–`8`, default `4`) → click **Tải ngay** (or **Kiểm tra link** to preview filename, size, and Range support).
+- **Start a download:** Click any `http(s)` download link on the web (auto-filled into **URL file cần tải**) or open the toolbar popup and paste a URL → pick **Số kết nối** (**`Auto (1–16)`** by default, or any integer `1`–`16`) → click **Tải ngay** (or **Kiểm tra link** to preview filename, size, and Range support).
 - **Multi-file downloads & per-file controls:** Paste additional URLs and click **Tải ngay** while earlier files are running (up to 3 concurrent active downloads; extras automatically queue). Each card has independent **Tạm dừng** (*Pause*) / **Tiếp tục** (*Resume*), **Hủy tải** (*Cancel*) / **Xóa** (*Remove*), plus **Tính SHA-256** and **So khớp SHA-256...** on completed Native Helper downloads.
 - **Security Checks (`Kiểm tra an toàn` collapsible section):** Toggle each of the 4 local security layers independently (persisted in `localStorage`):
   - `warnRiskyExtensions` — Warn on executable/script extensions (`.exe`, `.msi`, `.bat`, `.ps1`, …) — **ON by default**
@@ -154,7 +154,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native-host\uninstall.ps1
 Run the full automated unit test suite (Node.js >= 20, zero dependencies):
 
 ```powershell
-# Run all 123 unit tests
+# Run all 124 unit tests
 npm test
 # or:
 node --test "tests/*.test.js"
@@ -180,7 +180,7 @@ Repository layout:
 │   ├── build.ps1              # Compiles SegmentedDownloaderHost.exe via csc.exe
 │   ├── install.ps1            # Builds + registers HKCU NativeMessagingHosts for Brave/Chrome
 │   └── uninstall.ps1          # Unregisters NativeMessagingHosts
-├── tests/                     # 123 unit tests + range-server.mjs
+├── tests/                     # 124 unit tests + range-server.mjs
 ├── ARCHITECTURE.md            # System architecture & data flows
 ├── CONTRACT.md                # Module interfaces, message & Native Host protocols
 ├── SECURITY.md                # Threat model, 4-layer local security pipeline & residual risks

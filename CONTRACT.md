@@ -21,8 +21,8 @@ Defines module exports, internal message schemas, Native Host JSON protocol, and
 
 ### 2.1 `extension/lib/http.js` (zero browser/Node dependencies)
 Required exports:
-- Constants: `MIN_THREADS` (`1`), `MAX_THREADS` (`8`), `DEFAULT_THREADS` (`4`), `MIN_CHUNK_SIZE` (`256 KiB`), `MAX_CHUNK_SIZE` (`8 MiB`), `DANGEROUS_EXTENSIONS`, `NON_EXECUTABLE_EXTENSIONS`.
-- URL & HTTP Range helpers: `validateHttpUrl(value)`, `originPatternForUrl(value)`, `normalizeThreads(value)`, `chooseChunkSize(totalBytes, threads)`, `makeSegments(totalBytes, chunkSize)`, `buildRangeHeader(start, end)`, `isRetryableStatus(status)`, `parseContentRange(value)`, `parseContentDisposition(value)`.
+- Constants: `MIN_THREADS` (`1`), `MAX_THREADS` (`16`), `DEFAULT_THREADS` (`4`), `MIN_CHUNK_SIZE` (`256 KiB`), `MAX_CHUNK_SIZE` (`8 MiB`), `DANGEROUS_EXTENSIONS`, `NON_EXECUTABLE_EXTENSIONS`.
+- URL & HTTP Range helpers: `validateHttpUrl(value)`, `originPatternForUrl(value)`, `normalizeThreads(value)`, `chooseAutoThreads(totalBytes, supportsRanges)`, `chooseChunkSize(totalBytes, threads)`, `makeSegments(totalBytes, chunkSize)`, `buildRangeHeader(start, end)`, `isRetryableStatus(status)`, `parseContentRange(value)`, `parseContentDisposition(value)`.
 - Filename sanitization & local safety:
   - `sanitizeFilename(value, fallback = 'download.bin')`: basename across `/` and `\`, strips C0/C1 control chars and Unicode invisible/bidi spoofing chars (`[\u200B-\u200F\u202A-\u202E\u2066-\u2069]`), replaces `<>:"/\|?*` with `_`, trims leading/trailing spaces and dots, prefixes `_` for Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`–`COM9`, `LPT1`–`LPT9`), caps length at 180 UTF-16 code units while preserving short extensions.
   - `getFileExtension(filename)`: lowercase extension including dot (e.g., `'.exe'`).
@@ -34,6 +34,7 @@ Required exports:
 - `downloadSegments(options)`:
   - Options: `{ url, totalBytes, filename = '', checkMagicBytes = true, threads = 4, writer, credentials = 'include', ifRange = null, signal, fetchImpl, chunkSize = null, maxRetries = 3, retryBaseDelayMs = 500, retryMaxDelayMs = 8000, completedSegments = null, onSegmentComplete = null, onProgress = null }`.
   - `completedSegments`: skips already-completed segment indices and pre-accumulates their bytes/counts into initial progress.
+  - Adaptive throttling: automatically halves active worker concurrency (down to `1`) when the server responds with HTTP `429` or `503`.
   - When `checkMagicBytes !== false && segment.start === 0 && filename`: runs `detectDisguisedExecutable(filename, bodyBytes)` **before** calling `writer.writeAt`; throws a fatal non-retryable error if disguised.
 
 ### 2.3 `extension/lib/file-writer.js`

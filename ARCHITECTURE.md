@@ -70,7 +70,7 @@ The extension is split into four cleanly isolated execution contexts:
 ## 3. Multi-Download Management & Queueing
 
 - **Per-Task Isolation (`downloadId`):** Each download gets a unique `crypto.randomUUID()` key inside `offscreen.js`'s `downloads = new Map()` (insertion order = FIFO queue order).
-- **Independent State:** Every task owns its own `AbortController`, writer (`NativeDirectWriter` or `OpfsWriter`), `completedSegments: Set<number>`, EMA `speedTracker`, `securityOptions`, and `status` (`queued | probing | downloading | paused | exporting | completed | cancelled | error`).
+- **Independent State:** Every task owns its own `AbortController`, writer (`NativeDirectWriter` or `OpfsWriter`), `completedSegments: Set<number>`, EMA `speedTracker`, `securityOptions`, thread mode (`Auto (1–16)` via `chooseAutoThreads()` or manual `1–16`, with automatic step-down on HTTP `429`/`503`), and `status` (`queued | probing | downloading | paused | exporting | completed | cancelled | error`).
 - **Concurrency Cap:** `MAX_CONCURRENT_FILES = 3`. Additional downloads enter `queued`; `pumpQueue()` automatically promotes the next queued task whenever an active task transitions to `completed`, `paused`, `cancelled`, or `error`.
 - **Isolated Cancellation:** `CANCEL_DOWNLOAD` aborts only the targeted `downloadId` and cleans up its temporary files without affecting sibling downloads.
 
