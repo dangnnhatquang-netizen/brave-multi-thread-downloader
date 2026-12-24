@@ -55,8 +55,8 @@ body {
 }
 
 body {
-  width: 420px;
-  min-width: 420px;
+  width: 480px;
+  min-width: 480px;
   margin: 0 auto;
   background: var(--bg);
   color: var(--text);
@@ -235,7 +235,7 @@ select {
 
 .field-grid {
   display: grid;
-  grid-template-columns: minmax(0, 96px) minmax(0, 1fr);
+  grid-template-columns: minmax(144px, 156px) minmax(0, 1fr);
   gap: 10px;
   align-items: start;
 }

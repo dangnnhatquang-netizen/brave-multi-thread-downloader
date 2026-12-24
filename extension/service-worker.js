@@ -34,7 +34,7 @@ const SUGGEST_CONFLICT_ACTION = 'uniquify';
 const EXPORT_NAME_TTL_MS = 2 * 60 * 1000;
 const EXPORT_NAME_MAX = 20;
 const PENDING_CAPTURE_TTL_MS = 60 * 1000;
-const MANAGER_POPUP_WIDTH = 460;
+const MANAGER_POPUP_WIDTH = 510;
 const MANAGER_POPUP_HEIGHT = 740;
 
 // Chống gọi trùng chrome.offscreen.createDocument() khi nhiều lệnh tới cùng lúc.
