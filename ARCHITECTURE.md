@@ -1,104 +1,104 @@
-# Kiến trúc — Segmented Downloader (Local)
+# Architecture — Segmented Downloader (Local)
 
-Phiên bản hiện tại: **v0.4.0** (MV3 Offscreen Document · Multi-Download · Native Direct `writeAt` / OPFS · Pause/Resume · Local Security Pipeline 4 tầng).
-Nguồn chuẩn giao diện & hợp đồng module: [CONTRACT.md](CONTRACT.md). Mô hình đe dọa & bảo mật: [SECURITY.md](SECURITY.md).
+Current version: **v0.4.0** (MV3 Offscreen Document · Multi-Download · Native Direct `writeAt` / OPFS · Pause/Resume · 4-Layer Local Security Pipeline).
+Module & protocol contract: [CONTRACT.md](CONTRACT.md). Threat model & security controls: [SECURITY.md](SECURITY.md).
 
 ---
 
-## 1. Tổng quan thành phần
+## 1. Component Overview
 
-Extension gồm 4 bối cảnh thực thi tách biệt rõ ràng:
+The extension is split into four cleanly isolated execution contexts:
 
-| Thành phần | File | Vai trò chính | API được phép |
+| Component | Files | Primary Role | Allowed APIs |
 |---|---|---|---|
-| **UI (Action Popup / Tab)** | `extension/manager.html`, `manager.css`, `manager.js` | Hiển thị form, danh sách thẻ tiến độ, cài đặt bảo mật & bộ lọc bắt link; gửi lệnh điều khiển và nhận snapshot `DOWNLOAD_PROGRESS`. **Không chạy `fetch()` tải chunk.** | `chrome.runtime`, `chrome.permissions`, `chrome.runtime.sendNativeMessage` (`detectNativeHost`, `validateNativeDir`, `pickNativeFolder`, `hashNativeFile`), `localStorage` |
-| **Service Worker (Router)** | `extension/service-worker.js` | Bắt link `http(s)` qua `downloads.onDeterminingFilename`, áp dụng bộ lọc kích thước/domain, quản lý vòng đời `offscreen.html` (`ensureOffscreenDocument()`), chuyển tiếp message UI ↔ Offscreen, thực thi API `chrome.downloads` cho OPFS export và cầu nối `native-bridge` tới `connectNative`. | `chrome.downloads`, `chrome.offscreen`, `chrome.action`, `chrome.windows`, `chrome.tabs`, `chrome.runtime` (gồm `connectNative`) |
-| **Offscreen Document (Engine)** | `extension/offscreen.html`, `offscreen.js` | Chạy ngầm toàn bộ engine tải HTTP Range đa luồng (`Map<downloadId, Task>`, tối đa `MAX_CONCURRENT_FILES = 3`), Pause/Resume, ghi dữ liệu qua Native Direct `writeAt` hoặc OPFS fallback, kiểm tra Magic Bytes và gọi quét Defender sau khi lưu. | Web APIs (`fetch`, OPFS, `URL.createObjectURL`, `AbortController`, `localStorage`) + `chrome.runtime` messaging/port |
-| **Native Helper (Windows Local)** | `native-host/Program.cs` → `SegmentedDownloaderHost.exe` | Tiến trình C# .NET Framework offline (không mạng, không shell) nhận JSON framing 4-byte qua stdin/stdout: ghi positional `saveWriteAt`, lưu `.meta.json`, `savePause`/`saveEnd`/`saveAbort`, gắn Mark of the Web (`Zone.Identifier`), quét Windows Defender (`MpCmdRun.exe`), tính `SHA-256`, mở `FolderBrowserDialog`. | Windows Filesystem cục bộ, Win32 `CreateFileW` (ADS), `MpCmdRun.exe`, `SHA256` |
+| **UI (Action Popup / Tab)** | `extension/manager.html`, `manager.css`, `manager.js` | Renders form, per-file progress cards, security toggles, and capture filters; sends commands and renders `DOWNLOAD_PROGRESS` snapshots. **Never runs chunk `fetch()` loops.** | `chrome.runtime`, `chrome.permissions`, `chrome.runtime.sendNativeMessage` (`detectNativeHost`, `validateNativeDir`, `pickNativeFolder`, `hashNativeFile`), `localStorage` |
+| **Service Worker (Router)** | `extension/service-worker.js` | Intercepts `http(s)` downloads via `downloads.onDeterminingFilename`, applies size/domain capture filters, manages `offscreen.html` lifecycle (`ensureOffscreenDocument()`), routes UI ↔ Offscreen messages, executes `chrome.downloads` for OPFS exports, and bridges `native-bridge` ports to `connectNative`. | `chrome.downloads`, `chrome.offscreen`, `chrome.action`, `chrome.windows`, `chrome.tabs`, `chrome.runtime` (incl. `connectNative`) |
+| **Offscreen Document (Engine)** | `extension/offscreen.html`, `offscreen.js` | Runs the entire multi-threaded HTTP Range download engine in the background (`Map<downloadId, Task>`, max `MAX_CONCURRENT_FILES = 3`), Pause/Resume, Native Direct `writeAt` or OPFS writes, Magic Bytes verification, and post-download Defender scan triggers. | Web APIs (`fetch`, OPFS, `URL.createObjectURL`, `AbortController`, `localStorage`) + `chrome.runtime` messaging/ports |
+| **Native Helper (Windows Local)** | `native-host/Program.cs` → `SegmentedDownloaderHost.exe` | Offline C# .NET Framework helper (no network, no shell) speaking 4-byte length-prefixed JSON over stdin/stdout: positional `saveWriteAt`, `.meta.json` persistence, `savePause`/`saveEnd`/`saveAbort`, Mark of the Web (`Zone.Identifier`), Windows Defender scan (`MpCmdRun.exe`), `SHA-256` hashing, and `FolderBrowserDialog`. | Local Windows filesystem, Win32 `CreateFileW` (ADS), `MpCmdRun.exe`, `SHA256` |
 
 ---
 
-## 2. Sơ đồ luồng dữ liệu & message
+## 2. Data & Message Flow
 
 ```text
-[Trang web] ──(bấm tải http/s)──► chrome.downloads.onDeterminingFilename
-                                         │
-                                         ▼
-                              [service-worker.js]
-                    • Bỏ qua non-http(s), byExtensionId === self,
-                      fileSize < minCaptureSizeBytes, khớp ignoredDomains/domainRules
-                    • Own blob export khớp pendingExportNames → suggest tên & return
-                    • Còn lại: suggest(safeName) → cancel → removeFile → erase
-                    • Lưu pendingCapture (RAM, TTL 60s) → chrome.action.openPopup()
-                                         │
-                                         ▼
-                             [manager.html / manager.js]
-                    • take-pending-capture + GET_STATE (đồng bộ danh sách đang chạy)
-                    • Hiển thị cảnh báo đuôi nguy hiểm (nếu warnRiskyExtensions = true)
-                    • Bấm Tải ngay / Tạm dừng / Tiếp tục / Hủy tải / Xóa
+[Web Page] ──(click http/s download)──► chrome.downloads.onDeterminingFilename
+                                                │
+                                                ▼
+                                     [service-worker.js]
+                    • Skip non-http(s), byExtensionId === self,
+                      fileSize < minCaptureSizeBytes, matching ignoredDomains/domainRules
+                    • Own blob export matching pendingExportNames → suggest filename & return
+                    • Otherwise: suggest(safeName) → cancel → removeFile → erase
+                    • Store pendingCapture (RAM, TTL 60s) → chrome.action.openPopup()
+                                                │
+                                                ▼
+                                   [manager.html / manager.js]
+                    • take-pending-capture + GET_STATE (sync active/queued/finished list)
+                    • Show risky-extension banner if warnRiskyExtensions = true
+                    • Start / Pause / Resume / Cancel / Remove
                       ──► { target: 'service-worker', type, payload }
-                                         │
-                                         ▼
-                              [service-worker.js]
-                    • ensureOffscreenDocument() (chống tạo trùng bằng promise chung)
+                                                │
+                                                ▼
+                                     [service-worker.js]
+                    • ensureOffscreenDocument() (deduplicated via shared promise)
                     • Forward ──► { target: 'offscreen', type, payload }
-                                         │
-                                         ▼
-                                 [offscreen.js]
+                                                │
+                                                ▼
+                                        [offscreen.js]
                     • downloads = new Map() (key: downloadId UUID)
-                    • pumpQueue() giữ tối đa MAX_CONCURRENT_FILES = 3 task active
+                    • pumpQueue() enforces MAX_CONCURRENT_FILES = 3 active tasks
                     │
-                    ├─► Mode 'native' (khi nativeAvailable && destDir):
+                    ├─► Mode 'native' (when nativeAvailable && destDir):
                     │     port 'native-bridge' ──► service-worker.js ──► SegmentedDownloaderHost.exe
                     │     saveBegin(randomAccess) → saveWriteAt(offset, base64)
                     │     → Pause: savePause(meta → .meta.json)
-                    │     → Done:  saveEnd(applyMotw) → (nếu scanWithDefender) SW_SCAN_FILE
+                    │     → Done:  saveEnd(applyMotw) → (if scanWithDefender) SW_SCAN_FILE
                     │
-                    ├─► Mode 'opfs' (fallback khi chưa chọn destDir / chưa cài helper):
+                    ├─► Mode 'opfs' (fallback when destDir is empty or helper unavailable):
                     │     OPFS createOpfsWriter({ resumeTempName }) + localStorage meta
                     │     → Done: URL.createObjectURL → SW_START_BLOB_DOWNLOAD → dispose
                     │
                     └─► Broadcast (~350–400ms):
                           { target: 'ui', type: 'DOWNLOAD_PROGRESS', downloadId, task, downloads }
-                                         │
-                                         ▼
-                             [manager.js] (cập nhật từng thẻ tải)
+                                                │
+                                                ▼
+                                    [manager.js] (updates per-file cards)
 ```
 
 ---
 
-## 3. Cơ chế quản lý đa file & Hàng đợi
+## 3. Multi-Download Management & Queueing
 
-- **Cô lập theo `downloadId`:** Mỗi lượt tải được cấp một UUID duy nhất (`crypto.randomUUID()`). `offscreen.js` lưu trữ trong `Map` theo đúng thứ tự FIFO.
-- **Tài nguyên độc lập cho từng task:** `AbortController`, writer (`NativeDirectWriter` hoặc `OpfsWriter`), tập `completedSegments: Set<number>`, `speedTracker` (EMA), `status` (`queued | probing | downloading | paused | exporting | completed | cancelled | error`).
-- **Giới hạn đồng thời:** `MAX_CONCURRENT_FILES = 3`. Task mới khi đã đủ 3 task đang chạy sẽ ở trạng thái `queued`; `pumpQueue()` tự động kích hoạt task kế tiếp ngay khi một task chuyển sang `completed`, `paused`, `cancelled` hoặc `error`.
-- **Hủy độc lập:** `CANCEL_DOWNLOAD` chỉ tác động đúng `downloadId` mục tiêu, không ảnh hưởng các lượt tải song song khác.
-
----
-
-## 4. Cơ chế ghi trực tiếp (Direct `writeAt`) & Pause/Resume
-
-### 4.1 Luồng Native Direct `writeAt` (`mode: 'native'`)
-- Khi người dùng đã cấu hình `destDir` hợp lệ và Native Helper sẵn sàng, `offscreen.js` mở port `native-bridge` tới `service-worker.js` (SW mở `chrome.runtime.connectNative`).
-- `saveBegin` tạo file tạm `.sd-part-<guid>.tmp` với `FileOptions.RandomAccess`.
-- Mỗi chunk tải xong từ `downloadSegments()` được cắt lát tối đa 1 MiB (`NATIVE_CHUNK_BYTES`) và ghi thẳng vào đúng byte offset bằng `saveWriteAt(offset, base64)` (có kiểm tra biên `offset + len <= totalBytes`).
-- **Tạm dừng (`PAUSE_DOWNLOAD`):** abort `fetch()`, gọi `savePause` để flush & đóng `FileStream` nhưng giữ nguyên `.sd-part-*.tmp` và ghi metadata (`id`, `url`, `filename`, `destDir`, `totalSize`, `chunkSize`, `etag`, `lastModified`, `completedSegments`, `mode`, `tempName`) ra file `.sd-part-*.tmp.meta.json`.
-- **Tiếp tục (`RESUME_DOWNLOAD`):** gọi `probeDownload()` kiểm tra `verifyResumeProbe()` (`supportsRanges`, `totalBytes`, `etag`, `lastModified`). Nếu khớp, gọi `saveBegin` với `resumeTempName` (`FileMode.Open`) và truyền `completedSegments` vào `downloadSegments()` để bỏ qua các đoạn đã tải xong.
-- **Hoàn tất / Hủy:** `saveEnd` đóng stream, `File.Move` sang tên đích (tự thêm ` (1)`, ` (2)` nếu trùng), gắn `Zone.Identifier` (nếu `applyMotw: true`) và xóa `.meta.json`. `saveAbort` xóa cả `.tmp` lẫn `.meta.json`.
-
-### 4.2 Luồng OPFS Fallback (`mode: 'opfs'`)
-- Dùng khi chưa cài Native Helper hoặc ô thư mục đích để trống.
-- Ghi tạm vào thư mục OPFS riêng `segmented-downloader-tmp/part-*.tmp`.
-- Pause gọi `stream.close()` (giữ file tạm) + lưu metadata vào `localStorage`; Resume mở lại với `createWritable({ keepExistingData: true })`.
-- Khi đủ 100%, tạo `blob:` URL trong `offscreen.js` (`reasons: ['BLOBS']`), nhờ SW đăng ký tên (`registerExportFilename`) và gọi `chrome.downloads.download`, chờ `complete`, rồi revoke blob URL và xóa file tạm OPFS.
+- **Per-Task Isolation (`downloadId`):** Each download gets a unique `crypto.randomUUID()` key inside `offscreen.js`'s `downloads = new Map()` (insertion order = FIFO queue order).
+- **Independent State:** Every task owns its own `AbortController`, writer (`NativeDirectWriter` or `OpfsWriter`), `completedSegments: Set<number>`, EMA `speedTracker`, `securityOptions`, and `status` (`queued | probing | downloading | paused | exporting | completed | cancelled | error`).
+- **Concurrency Cap:** `MAX_CONCURRENT_FILES = 3`. Additional downloads enter `queued`; `pumpQueue()` automatically promotes the next queued task whenever an active task transitions to `completed`, `paused`, `cancelled`, or `error`.
+- **Isolated Cancellation:** `CANCEL_DOWNLOAD` aborts only the targeted `downloadId` and cleans up its temporary files without affecting sibling downloads.
 
 ---
 
-## 5. Bộ lọc bắt link thông minh
+## 4. Direct `writeAt` & Pause/Resume
 
-`service-worker.js` giữ cấu hình `captureSettings` trong bộ nhớ (đồng bộ từ `localStorage` của `manager.js` qua `UPDATE_CAPTURE_SETTINGS`):
-- `minCaptureSizeBytes`: ngưỡng dung lượng tối thiểu toàn cục (mặc định `0`). Nếu `item.fileSize > 0 && item.fileSize < minCaptureSizeBytes` → bỏ qua.
-- `domainRules`: mảng `{ domain, maxBytes }` (hiển thị trên UI dạng `github.com(1MB)` hoặc `docs.google.com(Tất cả)`). Khớp chính xác domain và subdomain (ưu tiên domain dài hơn nếu trùng nhiều luật):
-  - `maxBytes === 0`: luôn bỏ qua domain này.
-  - `maxBytes > 0`: bỏ qua file có `0 < fileSize < maxBytes` trên domain này; file lớn hơn vẫn được bắt tải đa luồng.
-- `ignoredDomains`: giữ tương thích ngược với danh sách chuỗi domain cũ.
+### 4.1 Native Direct `writeAt` (`mode: 'native'`)
+- When a valid `destDir` and Native Helper are available, `offscreen.js` opens a `native-bridge` port to `service-worker.js` (which connects to `SegmentedDownloaderHost.exe`).
+- `saveBegin` creates `.sd-part-<guid>.tmp` with `FileOptions.RandomAccess`.
+- Completed HTTP Range chunks are sliced to ≤ 1 MiB (`NATIVE_CHUNK_BYTES`) and written directly at their exact byte offset via `saveWriteAt(offset, base64)` with strict bounds checking (`offset + len <= totalBytes`).
+- **Pause (`PAUSE_DOWNLOAD`):** Aborts active `fetch()` calls, invokes `savePause` to flush and close the `FileStream` while preserving `.sd-part-*.tmp`, and writes progress metadata (`id`, `url`, `filename`, `destDir`, `totalSize`, `chunkSize`, `etag`, `lastModified`, `completedSegments`, `mode`, `tempName`) to `.sd-part-*.tmp.meta.json`.
+- **Resume (`RESUME_DOWNLOAD`):** Re-probes the URL and validates via `verifyResumeProbe()` (`supportsRanges`, `totalBytes`, `etag`, `lastModified`). On match, reopens the temp file with `saveBegin({ resumeTempName })` (`FileMode.Open`) and passes `completedSegments` into `downloadSegments()` to skip already-downloaded chunks.
+- **Complete / Cancel:** `saveEnd` flushes/closes the stream, moves the temp file to a unique destination path (` (1)`, ` (2)`…), writes `Zone.Identifier` if `applyMotw` is enabled, and deletes `.meta.json`. `saveAbort` deletes both `.tmp` and `.meta.json`.
+
+### 4.2 OPFS Fallback (`mode: 'opfs'`)
+- Used when no destination folder is configured or the Native Helper is not installed.
+- Writes temporary data to `segmented-downloader-tmp/part-*.tmp` inside extension OPFS.
+- Pause closes the stream (preserving the OPFS file) and saves metadata in `localStorage`; Resume reopens with `createWritable({ keepExistingData: true })`.
+- On completion, `offscreen.js` creates a `blob:` URL (`reasons: ['BLOBS']`), asks the service worker to register the filename (`registerExportFilename`) and invoke `chrome.downloads.download`, waits for `complete`, then revokes the blob URL and disposes the OPFS file.
+
+---
+
+## 5. Smart Capture Filtering
+
+`service-worker.js` maintains in-memory `captureSettings` synchronized from `manager.js` (`localStorage`) via `UPDATE_CAPTURE_SETTINGS`:
+- `minCaptureSizeBytes`: Global minimum file size threshold (default `0`). If `0 < item.fileSize < minCaptureSizeBytes`, the download is skipped.
+- `domainRules`: Array of `{ domain, maxBytes }` (displayed in UI as `github.com(1MB)` or `docs.google.com(Tất cả)`). Matches exact hostnames and subdomains (longest/most-specific domain wins):
+  - `maxBytes === 0`: Always ignore this domain.
+  - `maxBytes > 0`: Skip files with `0 < fileSize < maxBytes` on this domain; larger files are still captured.
+- `ignoredDomains`: Maintained for backward compatibility with plain string domain lists.

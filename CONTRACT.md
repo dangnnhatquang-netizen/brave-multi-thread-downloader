@@ -1,7 +1,7 @@
-# Hợp đồng kỹ thuật — Segmented Downloader (Local, MV3)
+# Technical Contract — Segmented Downloader (Local, MV3)
 
-Phiên bản hợp đồng: **v0.4.0** (2026-12-24).
-Tài liệu này quy định giao diện module, định dạng message, giao thức Native Messaging và ràng buộc UI để đảm bảo tính ổn định cho toàn bộ bộ unit test (`123/123 pass`).
+Contract version: **v0.4.0** (2026-12-24).
+Defines module exports, internal message schemas, Native Host JSON protocol, and UI DOM invariants enforced by the automated test suite (`123/123 pass`).
 
 ---
 
@@ -9,32 +9,32 @@ Tài liệu này quy định giao diện module, định dạng message, giao th
 
 - `manifest_version`: `3`
 - `minimum_chrome_version`: `"110"`
-- `permissions`: `["downloads", "nativeMessaging", "offscreen"]` (không thêm `storage`, `tabs`, `cookies`, `webRequest`, `scripting`).
+- `permissions`: `["downloads", "nativeMessaging", "offscreen"]` (no `storage`, `tabs`, `cookies`, `webRequest`, or `scripting`).
 - `host_permissions`: `["<all_urls>"]`
-- `key`: public key cố định Extension ID để `allowed_origins` của Native Host ổn định.
+- `key`: Fixed public key pinning the Extension ID for Native Host `allowed_origins`.
 - `background`: `{ "service_worker": "service-worker.js", "type": "module" }`
 - `action.default_popup`: `"manager.html"`
 
 ---
 
-## 2. Hợp đồng các module JS thuần (`extension/lib/`)
+## 2. Pure & Adapter Modules (`extension/lib/`)
 
-### 2.1 `extension/lib/http.js` (không phụ thuộc trình duyệt hay Node)
-Exports bắt buộc:
-- Hằng số: `MIN_THREADS` (`1`), `MAX_THREADS` (`8`), `DEFAULT_THREADS` (`4`), `MIN_CHUNK_SIZE` (`256 KiB`), `MAX_CHUNK_SIZE` (`8 MiB`), `DANGEROUS_EXTENSIONS`, `NON_EXECUTABLE_EXTENSIONS`.
-- URL & Range: `validateHttpUrl(value)`, `originPatternForUrl(value)`, `normalizeThreads(value)`, `chooseChunkSize(totalBytes, threads)`, `makeSegments(totalBytes, chunkSize)`, `buildRangeHeader(start, end)`, `isRetryableStatus(status)`, `parseContentRange(value)`, `parseContentDisposition(value)`.
-- Tên file & an toàn cục bộ:
-  - `sanitizeFilename(value, fallback = 'download.bin')`: lấy basename qua `/` và `\`, bỏ C0/C1 + ký tự ẩn/đảo chiều Unicode (`[\u200B-\u200F\u202A-\u202E\u2066-\u2069]`), thay `<>:"/\|?*` bằng `_`, trim khoảng trắng/dấu chấm đầu cuối, thêm tiền tố `_` cho tên thiết bị Windows (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`–`COM9`, `LPT1`–`LPT9`), giới hạn 180 code unit giữ phần mở rộng ngắn.
-  - `getFileExtension(filename)`: phần mở rộng viết thường gồm dấu chấm (vd `'.exe'`).
-  - `isDangerousExtension(filename)`: `true` với `.exe`, `.msi`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.scr`, `.hta`, `.dll`, `.reg`.
-  - `detectDisguisedExecutable(filename, headBytes)`: trả `{ disguised, extension, reason }` — `disguised: true` khi đuôi thuộc `NON_EXECUTABLE_EXTENSIONS` (`.pdf`, `.jpg`, `.jpeg`, `.png`, `.gif`, `.mp4`, `.mkv`, `.zip`, `.rar`, `.txt`, `.docx`) và 2 byte đầu là `0x4D 0x5A` (`MZ`).
+### 2.1 `extension/lib/http.js` (zero browser/Node dependencies)
+Required exports:
+- Constants: `MIN_THREADS` (`1`), `MAX_THREADS` (`8`), `DEFAULT_THREADS` (`4`), `MIN_CHUNK_SIZE` (`256 KiB`), `MAX_CHUNK_SIZE` (`8 MiB`), `DANGEROUS_EXTENSIONS`, `NON_EXECUTABLE_EXTENSIONS`.
+- URL & HTTP Range helpers: `validateHttpUrl(value)`, `originPatternForUrl(value)`, `normalizeThreads(value)`, `chooseChunkSize(totalBytes, threads)`, `makeSegments(totalBytes, chunkSize)`, `buildRangeHeader(start, end)`, `isRetryableStatus(status)`, `parseContentRange(value)`, `parseContentDisposition(value)`.
+- Filename sanitization & local safety:
+  - `sanitizeFilename(value, fallback = 'download.bin')`: basename across `/` and `\`, strips C0/C1 control chars and Unicode invisible/bidi spoofing chars (`[\u200B-\u200F\u202A-\u202E\u2066-\u2069]`), replaces `<>:"/\|?*` with `_`, trims leading/trailing spaces and dots, prefixes `_` for Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`–`COM9`, `LPT1`–`LPT9`), caps length at 180 UTF-16 code units while preserving short extensions.
+  - `getFileExtension(filename)`: lowercase extension including dot (e.g., `'.exe'`).
+  - `isDangerousExtension(filename)`: `true` for `.exe`, `.msi`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.scr`, `.hta`, `.dll`, `.reg`.
+  - `detectDisguisedExecutable(filename, headBytes)`: returns `{ disguised, extension, reason }` — `disguised: true` when extension is in `NON_EXECUTABLE_EXTENSIONS` (`.pdf`, `.jpg`, `.jpeg`, `.png`, `.gif`, `.mp4`, `.mkv`, `.zip`, `.rar`, `.txt`, `.docx`) and the first 2 bytes are `0x4D 0x5A` (`MZ`).
 
 ### 2.2 `extension/lib/download.js`
 - `probeDownload(url, { fetchImpl, credentials, signal, fallbackName })` → `{ url, finalUrl, filename, totalBytes, supportsRanges, contentType, etag, lastModified, ifRange }`.
 - `downloadSegments(options)`:
-  - Tham số: `{ url, totalBytes, filename = '', checkMagicBytes = true, threads = 4, writer, credentials = 'include', ifRange = null, signal, fetchImpl, chunkSize = null, maxRetries = 3, retryBaseDelayMs = 500, retryMaxDelayMs = 8000, completedSegments = null, onSegmentComplete = null, onProgress = null }`.
-  - `completedSegments`: bỏ qua các chỉ số đoạn đã hoàn thành, cộng sẵn byte/chunk vào tiến độ ban đầu.
-  - Nếu `checkMagicBytes !== false && segment.start === 0 && filename`: gọi `detectDisguisedExecutable(filename, bodyBytes)` **trước** khi ghi xuống writer; nếu `disguised === true` thì ném lỗi dứt điểm (không retry, không ghi).
+  - Options: `{ url, totalBytes, filename = '', checkMagicBytes = true, threads = 4, writer, credentials = 'include', ifRange = null, signal, fetchImpl, chunkSize = null, maxRetries = 3, retryBaseDelayMs = 500, retryMaxDelayMs = 8000, completedSegments = null, onSegmentComplete = null, onProgress = null }`.
+  - `completedSegments`: skips already-completed segment indices and pre-accumulates their bytes/counts into initial progress.
+  - When `checkMagicBytes !== false && segment.start === 0 && filename`: runs `detectDisguisedExecutable(filename, bodyBytes)` **before** calling `writer.writeAt`; throws a fatal non-retryable error if disguised.
 
 ### 2.3 `extension/lib/file-writer.js`
 - `isOpfsSupported()`, `createDownloadId()` (`crypto.randomUUID()`).
@@ -42,20 +42,20 @@ Exports bắt buộc:
 - `deleteOpfsTempFile(tempName)`, `cleanupStaleTempFiles({ maxAgeMs })`.
 
 ### 2.4 `extension/lib/native.js`
-- Hằng số: `NATIVE_HOST_NAME = 'com.segmenteddownloader.host'`, `NATIVE_CHUNK_BYTES = 1048576` (1 MiB).
-- Một lần (`sendNativeMessage`): `detectNativeHost()`, `validateNativeDir(destDir)`, `pickNativeFolder(initial)`, `abortPausedNativeTemp(destDir, tempName)`, `scanNativeFile(filePath)`, `hashNativeFile(filePath)`.
-- Port bền (`connectNative` / `portConnector`):
-  - `saveFileToNative(file, filename, destDir, options)` (tương thích ngược).
+- Constants: `NATIVE_HOST_NAME = 'com.segmenteddownloader.host'`, `NATIVE_CHUNK_BYTES = 1048576` (1 MiB).
+- One-shot (`sendNativeMessage`): `detectNativeHost()`, `validateNativeDir(destDir)`, `pickNativeFolder(initial)`, `abortPausedNativeTemp(destDir, tempName)`, `scanNativeFile(filePath)`, `hashNativeFile(filePath)`.
+- Persistent port (`connectNative` / `portConnector`):
+  - `saveFileToNative(file, filename, destDir, options)` (backward-compatible).
   - `moveFileToNative(sourcePath, destDir, options)`.
   - `createNativeDirectWriter({ destDir, filename, totalBytes, resumeTempName, signal, chunkBytes, portConnector })` → `{ transferId, tempName, destDir, filename, writeAt(pos, bytes), saveMeta(meta), close({ applyMotw }), pause(meta), abort() }`.
 
 ---
 
-## 3. Giao thức Message nội bộ Extension
+## 3. Internal Extension Message Protocol
 
-Mọi message nội bộ dùng trường `target` để tránh xung đột `sendResponse`:
+All internal messages include an explicit `target` field to prevent listener collisions:
 
-| Hướng | `target` | `type` | Payload / Phản hồi chính |
+| Direction | `target` | `type` | Payload / Response |
 |---|---|---|---|
 | UI → SW | `'service-worker'` | `GET_STATE` | → `{ ok, downloads: TaskSnapshot[], maxConcurrentFiles }` |
 | UI → SW | `'service-worker'` | `PROBE_LINK` | `{ url, useCookies, nameHint }` → `{ ok, url, filename, probe }` |
@@ -65,48 +65,48 @@ Mọi message nội bộ dùng trường `target` để tránh xung đột `send
 | UI → SW | `'service-worker'` | `CANCEL_DOWNLOAD` | `{ downloadId }` → `{ ok, downloadId, task, downloads }` |
 | UI → SW | `'service-worker'` | `REMOVE_DOWNLOAD` | `{ downloadId }` → `{ ok, downloadId, downloads }` |
 | UI → SW | `'service-worker'` | `UPDATE_CAPTURE_SETTINGS` | `{ minCaptureSizeBytes, ignoredDomains, domainRules }` → `{ ok, settings }` |
-| SW → Offscreen | `'offscreen'` | Chuyển tiếp các lệnh trên sau `ensureOffscreenDocument()` | Trả kết quả về UI |
+| SW → Offscreen | `'offscreen'` | Forwards commands above after `ensureOffscreenDocument()` | Returns Offscreen response to UI |
 | Offscreen → UI | `'ui'` | `DOWNLOAD_PROGRESS` | `{ downloadId, task, downloads }` |
-| Offscreen → SW | `'service-worker'` | `SW_START_BLOB_DOWNLOAD`, `SW_CHECK_BROWSER_DOWNLOAD`, `SW_CANCEL_BROWSER_DOWNLOAD`, `SW_NATIVE_ABORT_PAUSED`, `SW_SCAN_FILE` | Thực thi API chỉ có trên SW |
-| Offscreen ↔ SW | Port `'native-bridge'` | Chuyển tiếp JSON hai chiều tới `connectNative(NATIVE_HOST_NAME)` | Tự đóng cả 2 chiều khi disconnect |
-| UI → SW (legacy) | *(không target)* | `take-pending-capture`, `register-export-filename` | Giữ tương thích ngược |
+| Offscreen → SW | `'service-worker'` | `SW_START_BLOB_DOWNLOAD`, `SW_CHECK_BROWSER_DOWNLOAD`, `SW_CANCEL_BROWSER_DOWNLOAD`, `SW_NATIVE_ABORT_PAUSED`, `SW_SCAN_FILE` | Executes SW-only APIs |
+| Offscreen ↔ SW | Port `'native-bridge'` | Bidirectional JSON pipe to `connectNative(NATIVE_HOST_NAME)` | Tears down both sides on disconnect |
+| UI → SW (legacy) | *(omitted)* | `take-pending-capture`, `register-export-filename` | Backward-compatible |
 
-### Cấu trúc `securityOptions`
+### `securityOptions` Schema
 ```js
 {
-  warnRiskyExtensions: true, // mặc định Bật
-  checkMagicBytes: true,     // mặc định Bật
-  applyMotw: true,           // mặc định Bật
-  scanWithDefender: false,   // mặc định Tắt
+  warnRiskyExtensions: true, // default ON
+  checkMagicBytes: true,     // default ON
+  applyMotw: true,           // default ON
+  scanWithDefender: false,   // default OFF
 }
 ```
 
 ---
 
-## 4. Giao thức Native Host (`native-host/Program.cs`, v0.4.0)
+## 4. Native Host Protocol (`native-host/Program.cs`, v0.4.0)
 
-Framing chuẩn Chrome Native Messaging: 4-byte little-endian length + UTF-8 JSON. Mỗi request có `id` số nguyên, host trả `{ id, ok: true|false, ... }`.
+Chrome Native Messaging framing: 4-byte little-endian length prefix + UTF-8 JSON body. Every request carries an integer `id`; responses return `{ id, ok: true|false, ... }`.
 
-| `type` | Tham số chính | Kết quả `ok: true` |
+| `type` | Inputs | `ok: true` Response |
 |---|---|---|
 | `ping` | — | `{ hostVersion, platform: "win32" }` |
 | `validateDir` | `destDir` | `{ destDir, destDirExists }` |
 | `pickFolder` | `initial?` | `{ cancelled, destDir? }` |
 | `saveBegin` | `destDir`, `filename`, `totalBytes`, `randomAccess?`, `resumeTempName?` | `{ transferId, destDir, filename, tempName }` |
-| `saveChunk` | `transferId`, `data` (base64) | `{ receivedBytes }` *(tương thích ngược tuần tự)* |
+| `saveChunk` | `transferId`, `data` (base64) | `{ receivedBytes }` *(legacy sequential mode)* |
 | `saveWriteAt` | `transferId`, `offset`, `data` (base64), `meta?` | `{ offset, writtenBytes, fileLength }` |
-| `saveMeta` | `transferId` hoặc `{ destDir, tempName }`, `meta` | `{ metaPath }` |
+| `saveMeta` | `transferId` or `{ destDir, tempName }`, `meta` | `{ metaPath }` |
 | `savePause` | `transferId`, `meta?` | `{ paused: true, tempName, metaPath }` |
-| `saveEnd` | `transferId`, `applyMotw?` (mặc định `true`) | `{ path, filename, bytes, motwApplied }` |
-| `saveAbort` | `transferId` hoặc `{ destDir, tempName }` | `{}` *(xóa cả `.tmp` lẫn `.meta.json`)* |
+| `saveEnd` | `transferId`, `applyMotw?` (default `true`) | `{ path, filename, bytes, motwApplied }` |
+| `saveAbort` | `transferId` or `{ destDir, tempName }` | `{}` *(deletes both `.tmp` and `.meta.json`)* |
 | `moveFile` | `sourcePath`, `destDir`, `filename?` | `{ path, filename, bytes }` |
 | `scanFile` | `path` | `{ status: "clean"\|"threat"\|"unavailable"\|"error", exitCode, message }` |
 | `hashFile` | `path` | `{ sha256, bytes }` |
 
 ---
 
-## 5. Hợp đồng UI (`extension/manager.html` / `manager.js`)
+## 5. UI Contract (`extension/manager.html` / `manager.js`)
 
-- Toàn bộ dữ liệu động đi qua `textContent` (cấm `innerHTML`).
-- Các ID chính: `#url`, `#danger-warning`, `#dest-dir`, `#pick-folder-button`, `#native-status`, `#dest-error`, `#threads`, `#send-cookies`, `#start-button`, `#check-button`, `#status`, `#error`, `#notice`, `#file-info`, `#downloads-list`, `#security-settings` (`#opt-warn-risky`, `#opt-check-magic`, `#opt-apply-motw`, `#opt-scan-defender`), `#capture-settings` (`#min-capture-size`, `#ignored-domains`, `#domain-rule-size`, `#add-domain-rule-button`, `#domain-rules-list`).
-- `localStorage` chỉ lưu cấu hình giao diện cục bộ (`destDir`, `minCaptureSizeBytes`, `domainRules`, `securityOptions`, và metadata OPFS tạm khi Pause) — không lưu lịch sử URL tải về.
+- All dynamic text MUST use `textContent` (`innerHTML` is forbidden).
+- Key DOM IDs: `#url`, `#danger-warning`, `#dest-dir`, `#pick-folder-button`, `#native-status`, `#dest-error`, `#threads`, `#send-cookies`, `#start-button`, `#check-button`, `#status`, `#error`, `#notice`, `#file-info`, `#downloads-list`, `#security-settings` (`#opt-warn-risky`, `#opt-check-magic`, `#opt-apply-motw`, `#opt-scan-defender`), `#capture-settings` (`#min-capture-size`, `#ignored-domains`, `#domain-rule-size`, `#add-domain-rule-button`, `#domain-rules-list`).
+- `localStorage` stores only local UI configuration (`destDir`, `minCaptureSizeBytes`, `domainRules`, `securityOptions`, and temporary OPFS pause metadata) — never download URL history.

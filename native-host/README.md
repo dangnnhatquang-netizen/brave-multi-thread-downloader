@@ -1,61 +1,55 @@
-# Native helper — chọn thư mục lưu
+# Native Helper — Direct Write, Folder Picker, MOTW, Defender & SHA-256
 
-Helper local (Windows, C# .NET Framework) để extension ghi file đã tải vào **thư mục bạn chọn**
-ngoài thư mục Downloads. Đây là thành phần tuỳ chọn: không cài thì extension vẫn tải bình thường vào
-Downloads.
+Local Windows helper (C# .NET Framework, zero external dependencies) that enables Segmented Downloader to write chunks directly (`saveWriteAt`) into any user-selected local folder, manage Pause/Resume `.meta.json` files, apply Mark of the Web (`Zone.Identifier`), run local Windows Defender scans, and compute SHA-256 hashes.
 
-## Cài / gỡ
+This component is **optional**: without it, the extension falls back to OPFS + browser Downloads.
+
+## Install / Uninstall / Build
 
 ```powershell
-# trong thư mục gốc dự án
+# From the repository root:
+# Build + register Native Messaging Host (HKCU, no admin required)
 powershell -NoProfile -ExecutionPolicy Bypass -File native-host\install.ps1
-# reload extension trong brave://extensions rồi mở lại popup
+
+# Rebuild SegmentedDownloaderHost.exe only
+powershell -NoProfile -ExecutionPolicy Bypass -File native-host\build.ps1
+
+# Uninstall registry keys & host manifest
 powershell -NoProfile -ExecutionPolicy Bypass -File native-host\uninstall.ps1
 ```
 
-`install.ps1`:
-1. build `SegmentedDownloaderHost.exe` bằng `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
-   (không tải gì, không cần .NET SDK);
-2. tính extension ID từ `"key"` trong `extension/manifest.json` (hiện tại
-   `jgmmhhochakkojjcmabhbcbjkfocjjdi`);
-3. ghi manifest `%LOCALAPPDATA%\SegmentedDownloader\com.segmenteddownloader.host.json` với
-   `allowed_origins` chỉ chứa đúng extension ID đó và `path` trỏ tới exe;
-4. ghi registry **HKCU** (không cần admin):
-   `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.segmenteddownloader.host` (Brave trên
-   Windows đọc key này) **và** `HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.segmenteddownloader.host`.
+After running `install.ps1`, open `brave://extensions` and click **Reload** on the extension.
 
-Nếu di chuyển thư mục dự án, chạy lại `install.ps1` để cập nhật `path` trong manifest.
+`install.ps1` performs:
+1. Compiles `Program.cs` into `SegmentedDownloaderHost.exe` using Windows' built-in .NET Framework compiler (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`).
+2. Derives the pinned Extension ID from `"key"` in `extension/manifest.json` (`jgmmhhochakkojjcmabhbcbjkfocjjdi`).
+3. Writes `%LOCALAPPDATA%\SegmentedDownloader\com.segmenteddownloader.host.json` restricting `allowed_origins` strictly to that Extension ID.
+4. Registers both `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.segmenteddownloader.host` (read by Brave on Windows) and `HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.segmenteddownloader.host`.
 
-## Giao thức
+If you move the project directory, re-run `install.ps1` to update the executable path in the manifest.
 
-Native messaging stdio: mỗi message = 4 byte độ dài little-endian + JSON UTF-8. Extension dùng
-`chrome.runtime.sendNativeMessage` cho request ngắn và `chrome.runtime.connectNative` (port bền) cho
-stream file. Mọi request có `id`; helper trả `{id, ok, ...}` hoặc `{id, ok:false, error}`.
+## Protocol (v0.4.0)
 
-| Type | Đầu vào | Đầu ra / hành vi |
+Standard Chrome Native Messaging framing over stdin/stdout: 4-byte little-endian length prefix + UTF-8 JSON payload. Every request carries an integer `id`; the helper responds with `{ id, ok: true, ... }` or `{ id, ok: false, error }`.
+
+| `type` | Input | Output / Behavior |
 |---|---|---|
-| `ping` | — | `{hostVersion, platform:"win32"}` |
-| `validateDir` | `destDir` | Chuẩn hoá/tạo/kiểm tra ghi được; `{destDir}`; rỗng = Downloads (không dùng cho save) |
-| `pickFolder` | `initial` | Mở `FolderBrowserDialog`; `{cancelled, destDir}` |
-| `saveBegin` | `destDir, filename, totalBytes` | Validate; tạo temp `.sd-part-<guid>.tmp` trong `destDir`; `{transferId, destDir, filename}` |
-| `saveChunk` | `transferId, data` (base64) | Ghi nối tiếp; `{receivedBytes}`; vượt `totalBytes` → lỗi + abort |
-| `saveEnd` | `transferId` | Kiểm đủ byte; `Flush`; đổi tên thành tên duy nhất (tự ` (1)`...); `{path, filename, bytes}` |
-| `saveAbort` | `transferId` | Đóng + xoá temp; `{}` |
-| `moveFile` | `sourcePath, destDir, filename?` | Chuyển file trình duyệt vừa tải xong vào `destDir`; cùng ổ đĩa `File.Move`, khác ổ đĩa copy + xoá nguồn; `{path, filename, bytes}` |
+| `ping` | — | `{ hostVersion, platform: "win32" }` |
+| `validateDir` | `destDir` | Validates/creates/tests write access; `{ destDir, destDirExists }` |
+| `pickFolder` | `initial?` | Opens Windows `FolderBrowserDialog`; `{ cancelled, destDir? }` |
+| `saveBegin` | `destDir`, `filename`, `totalBytes`, `randomAccess?`, `resumeTempName?` | Opens new `.sd-part-<guid>.tmp` or reopens existing temp file on resume; `{ transferId, destDir, filename, tempName }` |
+| `saveWriteAt` | `transferId`, `offset`, `data` (base64), `meta?` | Thread-safe `Seek(offset)` + write with bounds validation; `{ offset, writtenBytes, fileLength }` |
+| `saveChunk` | `transferId`, `data` (base64) | Legacy sequential append; `{ receivedBytes }` |
+| `saveMeta` | `transferId` or `{ destDir, tempName }`, `meta` | Writes `.meta.json` beside the temp file; `{ metaPath }` |
+| `savePause` | `transferId`, `meta?` | Flushes/closes stream without deleting `.tmp` or `.meta.json`; `{ paused: true, tempName, metaPath }` |
+| `saveEnd` | `transferId`, `applyMotw?` (default `true`) | Verifies size, closes stream, moves to unique destination (` (1)`…), writes `:Zone.Identifier` if `applyMotw`, deletes `.meta.json`; `{ path, filename, bytes, motwApplied }` |
+| `saveAbort` | `transferId` or `{ destDir, tempName }` | Closes stream and deletes both `.tmp` and `.meta.json`; `{}` |
+| `moveFile` | `sourcePath`, `destDir`, `filename?` | Moves a finished local file into `destDir`; `{ path, filename, bytes }` |
+| `scanFile` | `path` | Runs `MpCmdRun.exe -Scan -ScanType 3 -File "<path>"` (60s timeout, no `cmd.exe`); `{ status, exitCode, message }` |
+| `hashFile` | `path` | Streams file through `SHA256`; `{ sha256, bytes }` |
 
-Giới hạn: message ≤ 64 MiB JSON, chunk ≤ 16 MiB decoded, đường dẫn cuối < 240 ký tự, `destDir` ≤ 180
-ký tự; `destDir` phải tuyệt đối trên ổ đĩa cục bộ (từ chối UNC/device path, ký tự cấm). Tên file:
-basename, thay ký tự cấm, chặn tên thiết bị Windows, cắt 180, không ghi đè.
+## Security Boundaries
 
-## An toàn
-
-- **Không mạng, không shell/exec, không service/autostart/updater.** Helper chỉ ghi/move file trong
-  thư mục bạn chọn và mở hộp thoại chọn thư mục khi bạn bấm nút.
-- Không nhận URL/cookie; extension không gửi URL sang helper. Helper không tự tải.
-- `allowed_origins` chỉ đúng extension ID; extension không có `externally_connectable` và manager
-  không web-accessible, nên trang web/extension khác không gọi được helper.
-- Temp được dọn khi abort/EOF/lỗi; nếu tiến trình bị kill đột ngột có thể còn `.sd-part-*.tmp` /
-  `.sd-move-*.tmp` trong thư mục đích (không có startup cleanup). Có thể xoá thủ công các file
-  `.sd-*.tmp` nếu chắc chắn không có lượt lưu nào đang chạy.
-- Chi tiết threat model + residual: `docs/SECURITY.md` (addendum bản 3); hành vi: `docs/CONTRACT.md`
-  §3/§4.5/§5.
+- **Offline & local only:** No network access, no shell execution (`cmd.exe`/`powershell.exe`), no background service, no autostart, no auto-updater.
+- **Strict path validation:** Only absolute paths on local drives are accepted; UNC paths (`\\server\share`), device paths (`\\?\…`), and relative paths are rejected.
+- **Filename hardening:** Basename-only, strips C0/C1 + Unicode invisible/bidi spoofing characters (`U+200B`–`U+200F`, `U+202A`–`U+202E`, `U+2066`–`U+2069`), blocks Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`–`COM9`, `LPT1`–`LPT9`), caps length at 180 chars, and never overwrites existing files.

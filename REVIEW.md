@@ -1,39 +1,38 @@
-# REVIEW — Segmented Downloader (Local)
+# Review — Segmented Downloader (Local)
 
-Cập nhật: **2026-12-24** · Phiên bản: **v0.4.0** (MV3 Offscreen Document · Multi-Download · Native Direct `writeAt` / OPFS · Pause/Resume · Local Security Pipeline 4 tầng).
+Updated: **2026-12-24** · Version: **v0.4.0** (MV3 Offscreen Document · Multi-Download · Native Direct `writeAt` / OPFS · Pause/Resume · 4-Layer Local Security Pipeline).
 
 ---
 
-## 1. Tóm tắt kiểm chứng tự động
+## 1. Automated Verification Summary
 
-- **Kiểm tra cú pháp (`node --check`):** Pass toàn bộ các module JS trong `extension/` và `extension/lib/`.
-- **Biên dịch Native Helper (`native-host\build.ps1`):** Pass (`SegmentedDownloaderHost.exe`, 28,672 bytes, .NET Framework `csc.exe`, 0 warning/error).
-- **Bộ Unit Test (`node --test "tests/*.test.js"` trên Node 24):** **123/123 pass (0 fail, 0 skipped)** trong ~4.8 giây.
+- **Syntax checks (`node --check`):** All JavaScript modules under `extension/` and `extension/lib/` pass cleanly.
+- **Native Helper build (`native-host\build.ps1`):** Compiles cleanly to `SegmentedDownloaderHost.exe` (28,672 bytes, .NET Framework `csc.exe`, 0 warnings/errors).
+- **Unit test suite (`node --test "tests/*.test.js"` on Node 24):** **123/123 pass (0 fail, 0 skipped)** in ~4.8 seconds.
 
-### Phân bổ coverage theo nhóm test
+### Test Coverage Breakdown
 
-| File test | Phạm vi kiểm chứng chính | Trạng thái |
+| Test File | Verified Scope | Status |
 |---|---|---|
-| `tests/http.test.js` | Validate URL, `normalizeThreads`, `chooseChunkSize`, `makeSegments`, `parseContentRange`, `parseContentDisposition` (RFC 5987), `sanitizeFilename` (traversal, C0/C1, RLO `U+202E`, zero-width, `CONIN$`/`CONOUT$`), `isDangerousExtension`, `detectDisguisedExecutable` (`MZ` đội lốt `.pdf`/`.png`/`.zip`/`.mp4`/`.docx`). | Pass |
-| `tests/download.test.js` | `probeDownload`, `downloadSegments` (out-of-order reconstruction, worker cap, retry/backoff, non-retryable 200/4xx/compressed/mismatch, abort-aware sleep), Pause/Resume (`completedSegments` + `onSegmentComplete`), chặn `MZ` Magic Bytes ở offset `0` + bỏ qua khi `checkMagicBytes: false`. | Pass |
-| `tests/fixture.test.js` | Localhost fixture server (`range-server.mjs`: `/file`, `/no-range`, `/blob`, `/sha256`, `If-Range`, throttle, clean shutdown). | Pass |
-| `tests/native.test.js` | Adapter JS `native.js` (`detectNativeHost`, `validateNativeDir`, `saveFileToNative`, base64 round-trip, abort/disconnect). | Pass |
-| `tests/native-host.test.js` | Tiến trình Windows thật `SegmentedDownloaderHost.exe`: `ping`, `validateDir` (chặn UNC/relative), `saveChunk` tuần tự + uniquify `(1)`, overflow/underflow/abort/disconnect cleanup, `moveFile`, **`saveWriteAt` out-of-order + `savePause`/resume + SHA-256 + xóa `.meta.json`**, **`Zone.Identifier` MOTW trên NTFS + `applyMotw: false`**, **`hashFile` SHA-256**, kiểm tra chặn UNC/thiếu file ở `hashFile`/`scanFile`. | Pass |
-| `tests/service-worker.test.js` | Auto-capture (`suggest` đồng bộ trước `cancel`→`removeFile`→`erase`), loop guards (`byExtensionId`, non-http), `action.openPopup` + fallback window/tab, `take-pending-capture` (one-shot/TTL/sender), `register-export-filename`, `ensureOffscreenDocument` (dedupe + fallback `hasDocument`), router `GET_STATE`/`START_DOWNLOAD`, bộ lọc `minCaptureSizeBytes` + `ignoredDomains` + `domainRules` (`github.com(1MB)`), `verifyResumeProbe`. | Pass |
+| `tests/http.test.js` | URL validation, `normalizeThreads`, `chooseChunkSize`, `makeSegments`, `parseContentRange`, `parseContentDisposition` (RFC 5987), `sanitizeFilename` (traversal, C0/C1, RLO `U+202E`, zero-width, `CONIN$`/`CONOUT$`), `isDangerousExtension`, `detectDisguisedExecutable` (`MZ` disguised as `.pdf`/`.png`/`.zip`/`.mp4`/`.docx`). | Pass |
+| `tests/download.test.js` | `probeDownload`, `downloadSegments` (out-of-order assembly, concurrency cap, retry/backoff, non-retryable 200/4xx/compressed/mismatch, abort-aware sleep), Pause/Resume (`completedSegments` + `onSegmentComplete`), blocking `MZ` Magic Bytes at offset `0` + skipping when `checkMagicBytes: false`. | Pass |
+| `tests/fixture.test.js` | Localhost fixture server (`range-server.mjs`: `/file`, `/no-range`, `/blob`, `/sha256`, `If-Range`, per-connection throttle, clean shutdown). | Pass |
+| `tests/native.test.js` | JS Native Messaging adapter (`detectNativeHost`, `validateNativeDir`, `saveFileToNative`, base64 round-trip, abort/disconnect). | Pass |
+| `tests/native-host.test.js` | Real Windows `SegmentedDownloaderHost.exe` process: `ping`, `validateDir` (UNC/relative rejection), sequential `saveChunk` + uniquify `(1)`, overflow/underflow/abort/disconnect cleanup, `moveFile`, **`saveWriteAt` out-of-order + `savePause`/resume + SHA-256 + `.meta.json` cleanup**, **`Zone.Identifier` MOTW on NTFS + `applyMotw: false`**, **`hashFile` SHA-256**, and UNC/missing-file rejection on `hashFile`/`scanFile`. | Pass |
+| `tests/service-worker.test.js` | Auto-capture (`suggest` sync before `cancel`→`removeFile`→`erase`), loop guards (`byExtensionId`, non-http), `action.openPopup` + window/tab fallback, `take-pending-capture` (one-shot/TTL/sender), `register-export-filename`, `ensureOffscreenDocument` (deduplication + `hasDocument` fallback), `GET_STATE`/`START_DOWNLOAD` routing, `minCaptureSizeBytes` + `ignoredDomains` + `domainRules` (`github.com(1MB)`), `verifyResumeProbe`. | Pass |
 
 ---
 
-## 2. Những điểm đã kiểm chứng & giới hạn hiện tại
+## 2. Key Improvements Over v0.2.0 & Manual Verification Checklist
 
-### Đã hoàn thiện so với bản v0.2.0
-- Đã tách hoàn toàn engine tải khỏi popup sang `offscreen.html`/`offscreen.js` (giải quyết dứt điểm lỗi dừng tải khi đóng popup/đổi tab).
-- Đã loại bỏ bước ghi đôi OPFS khi dùng Native Helper bằng `saveWriteAt` ghi trực tiếp theo offset.
-- Đã bổ sung đa tải song song (`MAX_CONCURRENT_FILES = 3` + hàng đợi), Pause/Resume có xác minh `ETag`/`Last-Modified`/`totalBytes`, bộ lọc domain theo ngưỡng dung lượng (`github.com(1MB)`), và pipeline bảo mật cục bộ 4 tầng có thể bật/tắt độc lập.
+### Resolved Gaps
+- Moved the entire download engine out of the popup into `offscreen.html`/`offscreen.js` (eliminating download stalls on popup close or tab switch).
+- Eliminated the OPFS double-write penalty when using the Native Helper via direct positional `saveWriteAt`.
+- Added parallel multi-file downloads (`MAX_CONCURRENT_FILES = 3` + FIFO queue), Pause/Resume with `ETag`/`Last-Modified`/`totalBytes` verification, per-domain size capture rules (`github.com(1MB)`), and a toggleable 4-layer local security pipeline.
 
-### Hạng mục cần kiểm tra thủ công trên Brave thật
-Các mục sau phụ thuộc UI/OS thật của Brave nên không chạy trong Node unit test:
-1. **Tải file lớn (~5GB) & đóng popup / đổi tab:** Xác nhận `offscreen.html` giữ 100% tốc độ, `.sd-part-*.tmp` tăng dung lượng trực tiếp trong thư mục đích, mở lại popup đồng bộ đúng `%`, tốc độ và ETA.
-2. **Pause / Resume thực tế:** Tạm dừng ở ~30% → xác nhận `.sd-part-*.tmp` + `.meta.json` tồn tại → bấm **Tiếp tục** → hoàn tất 100%, `.meta.json` tự xóa, đối chiếu SHA-256 bằng nút **Tính SHA-256** khớp với nguồn.
-3. **Quét Windows Defender (`scanWithDefender`):** Bật tùy chọn trong **Kiểm tra an toàn**, tải 1 file thật qua Native Helper và xác nhận thẻ hiển thị kết quả quét từ `MpCmdRun.exe`.
-4. **Hộp thoại `FolderBrowserDialog` (nút `Chọn…`):** Kiểm tra mở hộp thoại chọn thư mục Windows từ popup.
-5. **Chế độ OPFS khi tắt *Ask where to save each file before downloading*:** Xác nhận file lưu thẳng vào Downloads không bật lại hộp thoại Save As.
+### Manual Brave Smoke Checklist (OS/UI-Dependent)
+1. **5GB download with popup closed / tab switched:** Confirm `offscreen.html` maintains full speed, `.sd-part-*.tmp` grows directly in the destination folder, and reopening the popup syncs live progress, speed, and ETA.
+2. **Live Pause / Resume:** Pause around ~30%, verify `.sd-part-*.tmp` and `.meta.json` persist on disk, click **Tiếp tục**, complete to 100%, confirm `.meta.json` is removed, and verify SHA-256 with **Tính SHA-256**.
+3. **Windows Defender scan (`scanWithDefender`):** Enable the toggle under **Kiểm tra an toàn**, download a file via Native Helper, and confirm the scan result renders on the card.
+4. **Windows `FolderBrowserDialog` (`Chọn…` button):** Confirm the native folder picker opens and persists the chosen path.
+5. **OPFS mode with *Ask where to save each file before downloading* OFF:** Confirm downloads save directly to Brave's Downloads folder without a second Save As dialog.
