@@ -56,6 +56,21 @@ namespace SegmentedDownloaderHost
         public long Current;
     }
 
+    // Trạng thái giám sát anti-straggler cho một download worker/socket.
+    internal sealed class WorkerWatch
+    {
+        public HttpWebRequest ActiveRequest;
+        public long RangeStart;
+        public long RangeEnd;
+        public long LastReadTicks;
+        public long BytesSinceTick;
+        public double EmaBytesPerSec;
+        public int SlowTicks;
+        public int RefreshCount;
+        public bool Stopped;
+        public readonly object Gate = new object();
+    }
+
     internal sealed class NativeDownloadJob
     {
         public string DownloadId;
@@ -75,6 +90,7 @@ namespace SegmentedDownloaderHost
         public readonly object StateLock = new object();
         public List<DownloadRange> Ranges = new List<DownloadRange>();
         public readonly List<HttpWebRequest> ActiveRequests = new List<HttpWebRequest>();
+        public readonly List<WorkerWatch> ActiveWatches = new List<WorkerWatch>();
         public long DownloadedBytes;
         public volatile bool Cancelled;
         public volatile bool Pausing;
@@ -93,6 +109,18 @@ namespace SegmentedDownloaderHost
         private const long PeriodicFlushBytes = 64L * 1024 * 1024; // 64 MiB non-blocking OS cache flush
         private const int MaxWriteQueueItems = 6;             // bounded producer-consumer queue (~12 MiB cap)
         private const int DownloadWorkerBufferSize = 2 * 1024 * 1024; // 2 MiB bộ đệm ghi lớn của mỗi HTTP download worker
+
+        // Anti-straggler / slow-socket refresh.
+        private const int SlowRefreshStallMs = 4500;                 // không byte mới >4.5s => coi là đứng im
+        private const double SlowRefreshEmaBytesPerSec = 50.0 * 1024.0; // EMA <50 KiB/s => kết nối bị bóp
+        private const int SlowRefreshSustainTicks = 4;               // EMA thấp/kéo dài ~4s trước khi abort
+        private const long SlowRefreshMinGroupBytesPerSec = 1024L * 1024L; // tổng nhóm >=1 MiB/s mới coi "các worker khác đang nhanh"
+        private const int SlowRefreshMaxPerWorker = 3;               // giới hạn số lần mở lại Range/worker
+        private const long StealThresholdSmallBytes = 4L * 1024 * 1024;
+        private const long StealThresholdMidBytes = 8L * 1024 * 1024;
+        private const long StealThresholdLargeBytes = 32L * 1024 * 1024;
+        private const long StealTotalSmallBytes = 64L * 1024 * 1024;  // tổng còn lại <=64 MiB -> ngưỡng steal 4 MiB
+        private const long StealTotalMidBytes = 256L * 1024 * 1024;   // <=256 MiB -> 8 MiB; lớn hơn giữ 32 MiB
 
         private const uint GENERIC_WRITE = 0x40000000;
         private const uint FILE_SHARE_NONE = 0x00000000;
@@ -1967,27 +1995,42 @@ namespace SegmentedDownloaderHost
 
         private static DownloadRange TryStealRange(NativeDownloadJob job)
         {
-            const long MinStealBytes = 32L * 1024 * 1024; // 32 MiB tối thiểu mới cắt đôi (giảm điểm random-write vụn trên HDD)
             lock (job.StateLock)
             {
+                long totalRemaining = 0;
                 DownloadRange largest = null;
                 long largestRemaining = 0;
                 foreach (DownloadRange r in job.Ranges)
                 {
                     long rem = r.End - r.Current + 1;
+                    if (rem > 0) totalRemaining += rem;
                     if (rem > largestRemaining)
                     {
                         largestRemaining = rem;
                         largest = r;
                     }
                 }
-                if (largest == null || largestRemaining < MinStealBytes) return null;
+
+                // Hạ ngưỡng khi gần về đích để một socket chậm không kéo cả đuôi:
+                // file lớn giữ 32 MiB chống cắt vụn; tổng còn <=256 MiB dùng 8 MiB; <=64 MiB dùng 4 MiB.
+                long minStealBytes = StealThresholdLargeBytes;
+                if (totalRemaining <= StealTotalSmallBytes) minStealBytes = StealThresholdSmallBytes;
+                else if (totalRemaining <= StealTotalMidBytes) minStealBytes = StealThresholdMidBytes;
+
+                if (largest == null || largestRemaining < minStealBytes) return null;
 
                 long mid = largest.Current + (largestRemaining / 2);
                 long oldEnd = largest.End;
                 largest.End = mid;
                 DownloadRange stolen = new DownloadRange { Start = mid + 1, End = oldEnd, Current = mid + 1 };
                 job.Ranges.Add(stolen);
+                try
+                {
+                    Console.Error.WriteLine("[SD] steal straggler/largest range " + largest.Current + "-" + oldEnd
+                        + " rem=" + (largestRemaining / 1048576) + "MiB totalRem=" + (totalRemaining / 1048576)
+                        + "MiB threshold=" + (minStealBytes / 1048576) + "MiB splitAt=" + mid);
+                }
+                catch { }
                 return stolen;
             }
         }
@@ -2003,6 +2046,10 @@ namespace SegmentedDownloaderHost
             byte[] accum = new byte[DownloadWorkerBufferSize];
             int accumLen = 0;
             bool magicChecked = (initialRange.Start != 0) || !job.CheckMagicBytes || !IsDisguisedExecutableExtension(job.FileName);
+
+            WorkerWatch watch = new WorkerWatch();
+            watch.LastReadTicks = DateTime.UtcNow.Ticks;
+            lock (job.ActiveWatches) { job.ActiveWatches.Add(watch); }
 
             FileStream fs = null;
             try
@@ -2041,6 +2088,14 @@ namespace SegmentedDownloaderHost
                                 if (!string.IsNullOrEmpty(job.UserAgent)) req.UserAgent = job.UserAgent;
 
                                 RegisterJobRequest(job, req);
+                                lock (watch.Gate)
+                                {
+                                    watch.ActiveRequest = req;
+                                    watch.RangeStart = startPos;
+                                    watch.RangeEnd = endPos;
+                                    watch.LastReadTicks = DateTime.UtcNow.Ticks;
+                                    watch.BytesSinceTick = 0;
+                                }
                                 if (job.Cancelled || job.Pausing) break;
 
                                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
@@ -2089,6 +2144,12 @@ namespace SegmentedDownloaderHost
                                             int toRead = (int)Math.Min(freeSpace, remaining);
                                             int read = netStream.Read(accum, accumLen, toRead);
                                             if (read <= 0) break;
+
+                                            lock (watch.Gate)
+                                            {
+                                                watch.LastReadTicks = DateTime.UtcNow.Ticks;
+                                                watch.BytesSinceTick += read;
+                                            }
 
                                             // Re-check endPos sau khi đọc phòng trường hợp worker khác vừa cắt đôi đoạn này.
                                             long allowed;
@@ -2168,7 +2229,11 @@ namespace SegmentedDownloaderHost
                             }
                             finally
                             {
-                                if (req != null) UnregisterJobRequest(job, req);
+                                if (req != null)
+                                {
+                                    try { lock (watch.Gate) { watch.ActiveRequest = null; } } catch { }
+                                    UnregisterJobRequest(job, req);
+                                }
                             }
                         }
 
@@ -2195,6 +2260,8 @@ namespace SegmentedDownloaderHost
             finally
             {
                 if (fs != null) { try { fs.Dispose(); } catch { } }
+                try { lock (watch.Gate) { watch.ActiveRequest = null; watch.Stopped = true; } } catch { }
+                try { lock (job.ActiveWatches) { job.ActiveWatches.Remove(watch); } } catch { }
             }
         }
 
@@ -2207,6 +2274,112 @@ namespace SegmentedDownloaderHost
                 fs.Write(accum, 0, accumLen);
             }
             accumLen = 0;
+        }
+
+        // Watchdog anti-straggler cho cả job: mỗi giây tính tốc độ từng worker; nếu một socket
+        // đứng im/quá chậm kéo dài trong khi nhóm còn khỏe thì abort đúng request đó để worker
+        // mở lại HTTP Range từ offset hiện tại (giới hạn số lần/worker). Pause/cancel không bị can thiệp.
+        private static void WatchdogLoop(object state)
+        {
+            NativeDownloadJob job = (NativeDownloadJob)state;
+            long lastGlobalBytes = 0;
+            bool hasGlobal = false;
+            while (!job.DoneEvent.Wait(1000))
+            {
+                try
+                {
+                    if (job.Cancelled || job.Pausing || !string.IsNullOrEmpty(job.FirstError))
+                    {
+                        hasGlobal = false;
+                        continue;
+                    }
+
+                    long globalNow = Interlocked.Read(ref job.DownloadedBytes);
+                    long globalRate = hasGlobal ? globalNow - lastGlobalBytes : 0;
+                    lastGlobalBytes = globalNow;
+                    hasGlobal = true;
+
+                    WorkerWatch[] snaps;
+                    lock (job.ActiveWatches) { snaps = job.ActiveWatches.ToArray(); }
+
+                    int activeCount = 0;
+                    foreach (WorkerWatch w in snaps)
+                    {
+                        if (w == null || w.Stopped) continue;
+                        HttpWebRequest ar;
+                        lock (w.Gate) { ar = w.ActiveRequest; }
+                        if (ar != null) activeCount++;
+                    }
+
+                    long groupAvg = activeCount > 0 ? globalRate / activeCount : 0;
+                    bool othersHealthy = activeCount >= 2 && globalRate >= SlowRefreshMinGroupBytesPerSec;
+
+                    foreach (WorkerWatch w in snaps)
+                    {
+                        HttpWebRequest reqToAbort = null;
+                        long ema = 0, idleMs = 0, rStart = 0, rEnd = 0;
+                        int refresh = 0;
+                        bool doAbort = false;
+
+                        lock (w.Gate)
+                        {
+                            if (w.Stopped) continue;
+                            HttpWebRequest ar = w.ActiveRequest;
+                            if (ar == null) { w.SlowTicks = 0; continue; }
+
+                            long now = DateTime.UtcNow.Ticks;
+                            long bytes = w.BytesSinceTick;
+                            w.BytesSinceTick = 0;
+                            double inst = bytes; // timer period ~1000 ms => bytes/s
+                            w.EmaBytesPerSec = w.EmaBytesPerSec <= 0 ? inst : w.EmaBytesPerSec * 0.6 + inst * 0.4;
+                            ema = (long)w.EmaBytesPerSec;
+                            idleMs = (now - w.LastReadTicks) / TimeSpan.TicksPerMillisecond;
+
+                            bool stalled = idleMs >= SlowRefreshStallMs;
+                            bool slowAbsolute = w.EmaBytesPerSec < SlowRefreshEmaBytesPerSec;
+                            bool slowRelative = groupAvg > 0 && w.EmaBytesPerSec < 0.18 * groupAvg;
+                            bool slow = stalled || slowAbsolute || slowRelative;
+
+                            if (slow && othersHealthy)
+                            {
+                                w.SlowTicks++;
+                                bool sustained = stalled || w.SlowTicks >= SlowRefreshSustainTicks;
+                                if (sustained && w.RefreshCount < SlowRefreshMaxPerWorker)
+                                {
+                                    w.SlowTicks = 0;
+                                    w.RefreshCount++;
+                                    reqToAbort = ar;
+                                    doAbort = true;
+                                    refresh = w.RefreshCount;
+                                    rStart = w.RangeStart;
+                                    rEnd = w.RangeEnd;
+                                }
+                            }
+                            else
+                            {
+                                w.SlowTicks = 0;
+                            }
+                        }
+
+                        if (doAbort && reqToAbort != null)
+                        {
+                            try
+                            {
+                                Console.Error.WriteLine("[SD] slow-refresh range " + rStart + "-" + rEnd
+                                    + ": ema=" + (ema / 1024) + " KiB/s idle=" + idleMs + "ms group="
+                                    + (globalRate / 1024) + " KiB/s active=" + activeCount
+                                    + " refresh#" + refresh + "; reopen Range from current offset");
+                            }
+                            catch { }
+                            try { reqToAbort.Abort(); } catch { }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Watchdog best-effort; lỗi giám sát không được hủy lượt tải.
+                }
+            }
         }
 
         private static void RunNativeDownloadJob(NativeDownloadJob job)
@@ -2228,6 +2401,10 @@ namespace SegmentedDownloaderHost
                     workers.Add(t);
                     t.Start();
                 }
+
+                Thread watchdogThread = new Thread(() => WatchdogLoop(job));
+                watchdogThread.IsBackground = true;
+                watchdogThread.Start();
 
                 // Đẩy tiến độ về extension mỗi 250 ms (gói JSON ~100 byte, không tốn CPU/IPC).
                 while (true)
