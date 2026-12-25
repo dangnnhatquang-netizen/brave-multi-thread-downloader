@@ -1000,7 +1000,7 @@ function formatHistoryDuration(ms) {
 }
 
 function syncCompletedHistory(list) {
-  if (!Array.isArray(list)) return;
+  if (!Array.isArray(list)) return false;
   const history = readHistory();
   const known = new Set(history.map((r) => r && r.downloadId).filter(Boolean));
   const added = [];
@@ -1019,8 +1019,9 @@ function syncCompletedHistory(list) {
       savedPath: String(task.savedPath),
     });
   }
-  if (added.length === 0) return;
+  if (added.length === 0) return false;
   writeHistory([...added.reverse(), ...history]);
+  return true;
 }
 
 function renderHistory() {
@@ -1038,33 +1039,47 @@ function renderHistory() {
   }
 
   for (const record of records.slice(0, HISTORY_LIMIT)) {
-    const dl = document.createElement('dl');
-    dl.className = 'facts history-record';
-    dl.style.marginBottom = '12px';
+    const card = document.createElement('article');
+    card.className = 'history-card';
 
     const started = formatHistoryDateTime(record.startedAt);
     const ended = formatHistoryDateTime(record.endedAt);
     const duration = formatHistoryDuration((Number(record.endedAt) || 0) - (Number(record.startedAt) || 0));
     const timeText = `${started} – ${ended} (${duration})`;
 
-    const addFact = (label, value, wide) => {
-      const wrap = document.createElement('div');
-      wrap.className = wide ? 'fact fact--wide' : 'fact';
-      const dt = document.createElement('dt');
-      dt.textContent = label;
-      const dd = document.createElement('dd');
-      dd.textContent = value;
-      if (wide) dd.style.overflowWrap = 'anywhere';
-      wrap.append(dt, dd);
-      dl.appendChild(wrap);
+    const head = document.createElement('div');
+    head.className = 'history-card-head';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'history-name';
+    const displayName = record.name || DEFAULT_FILENAME;
+    nameEl.textContent = displayName;
+    nameEl.title = displayName;
+
+    const bytesEl = document.createElement('span');
+    bytesEl.className = 'history-bytes';
+    bytesEl.textContent = formatBytes(record.bytes);
+
+    head.append(nameEl, bytesEl);
+
+    const addRow = (label, value, rowClass) => {
+      const row = document.createElement('div');
+      row.className = `history-row${rowClass ? ` ${rowClass}` : ''}`;
+      const lab = document.createElement('span');
+      lab.className = 'history-label';
+      lab.textContent = label;
+      const val = document.createElement('span');
+      val.className = 'history-value';
+      val.textContent = value;
+      row.append(lab, val);
+      card.appendChild(row);
     };
 
-    addFact('Tên mục', record.name || DEFAULT_FILENAME, true);
-    addFact('Dung lượng', formatBytes(record.bytes), false);
-    addFact('Thời gian tải', timeText, true);
-    addFact('Địa chỉ lưu', record.savedPath || '—', true);
+    card.appendChild(head);
+    addRow('Thời gian tải', timeText, 'history-time-row');
+    addRow('Địa chỉ lưu', record.savedPath || '—', 'history-path-row');
 
-    listEl.appendChild(dl);
+    listEl.appendChild(card);
   }
 }
 
@@ -1078,7 +1093,8 @@ if (clearHistoryButton) {
 
 function renderDownloadsList(list) {
   const safeList = Array.isArray(list) ? list : [];
-  syncCompletedHistory(safeList);
+  const historyChanged = syncCompletedHistory(safeList);
+  if (historyChanged) renderHistory();
   state.tasks.clear();
   for (const task of safeList) {
     if (task && typeof task.downloadId === 'string') {

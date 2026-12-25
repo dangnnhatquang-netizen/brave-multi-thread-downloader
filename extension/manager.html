@@ -142,6 +142,14 @@
 
     <section id="downloads-list" class="downloads-list" hidden aria-label="Danh sách lượt tải"></section>
 
+    <div class="history-top">
+      <details class="help history-details" id="download-history">
+        <summary>Lịch sử tải</summary>
+        <div id="history-list" class="history-list" aria-live="polite"></div>
+      </details>
+      <button id="clear-history-button" class="btn btn-secondary btn-compact" type="button">Xóa lịch sử</button>
+    </div>
+
     <details class="help" id="security-settings">
       <summary>Kiểm tra an toàn</summary>
       <div class="settings-grid">
@@ -203,13 +211,6 @@
       </div>
     </details>
 
-    <section class="card" id="download-history" aria-labelledby="history-title">
-      <h2 id="history-title">Lịch sử tải</h2>
-      <div class="history-actions">
-        <button id="clear-history-button" class="btn btn-secondary btn-compact" type="button">Xóa lịch sử</button>
-      </div>
-      <div id="history-list" class="history-list" aria-live="polite"></div>
-    </section>
   </main>
 
   <script type="module" src="manager.js"></script>
