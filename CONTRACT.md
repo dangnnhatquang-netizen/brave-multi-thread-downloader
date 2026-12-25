@@ -114,4 +114,4 @@ Chrome Native Messaging framing: 4-byte little-endian length prefix + UTF-8 JSON
 
 - All dynamic text MUST use `textContent` (`innerHTML` is forbidden).
 - Key DOM IDs: `#url`, `#danger-warning`, `#dest-dir`, `#pick-folder-button`, `#native-status`, `#native-direct-engine`, `#native-direct-hint`, `#dest-error`, `#threads`, `#send-cookies`, `#start-button`, `#check-button`, `#status`, `#error`, `#notice`, `#file-info`, `#downloads-list`, `#security-settings` (`#opt-warn-risky`, `#opt-check-magic`, `#opt-apply-motw`, `#opt-scan-defender`), `#capture-settings` (`#min-capture-size`, `#ignored-domains`, `#domain-rule-size`, `#add-domain-rule-button`, `#domain-rules-list`).
-- `localStorage` stores only local UI configuration (`destDir`, `minCaptureSizeBytes`, `domainRules`, `securityOptions`, and temporary OPFS pause metadata) — never download URL history.
+- `localStorage` stores UI configuration (`destDir`, `minCaptureSizeBytes`, `domainRules`, `securityOptions`, temporary OPFS pause metadata) plus a capped, user-clearable local `downloadHistory` (`name`, `bytes`, `startedAt`, `endedAt`, `savedPath`; no download URL and no cookies).

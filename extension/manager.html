@@ -203,21 +203,13 @@
       </div>
     </details>
 
-    <details class="help">
-      <summary>Cách hoạt động &amp; quyền</summary>
-      <p>
-        Bạn bấm tải trên web → extension bắt link <code>http(s)</code>, hủy lượt tải mặc định và mở
-        popup này với URL đã điền sẵn. Chọn thư mục, số kết nối rồi bấm <strong>Tải ngay</strong>.
-        Với link đã bắt từ web, nếu server không hỗ trợ chia đoạn, extension tự chuyển sang tải
-        thường; link tự nhập/sửa chỉ báo lỗi.
-      </p>
-      <p>
-        Quyền: <code>downloads</code>, <code>&lt;all_urls&gt;</code> và
-        <code>nativeMessaging</code> (để ghi vào thư mục bạn chọn; cần native helper local, không
-        mạng). Chưa cài helper thì file chỉ lưu vào Downloads. Đóng popup giữa chừng sẽ dừng lượt
-        tải; không tự tải tiếp. Không log URL/cookie; chỉ lưu đường dẫn thư mục đích.
-      </p>
-    </details>
+    <section class="card" id="download-history" aria-labelledby="history-title">
+      <h2 id="history-title">Lịch sử tải</h2>
+      <div class="history-actions">
+        <button id="clear-history-button" class="btn btn-secondary btn-compact" type="button">Xóa lịch sử</button>
+      </div>
+      <div id="history-list" class="history-list" aria-live="polite"></div>
+    </section>
   </main>
 
   <script type="module" src="manager.js"></script>

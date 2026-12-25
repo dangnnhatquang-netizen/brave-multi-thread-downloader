@@ -38,6 +38,8 @@ const IGNORED_DOMAINS_STORAGE_KEY = 'segmentedDownloader.ignoredDomains';
 const DOMAIN_RULES_STORAGE_KEY = 'segmentedDownloader.domainRules';
 const SECURITY_OPTIONS_STORAGE_KEY = 'segmentedDownloader.securityOptions';
 const NATIVE_DIRECT_ENGINE_STORAGE_KEY = 'segmentedDownloader.nativeDirectEngine';
+const HISTORY_STORAGE_KEY = 'segmentedDownloader.history.v1';
+const HISTORY_LIMIT = 50;
 
 const DEFAULT_SECURITY_OPTIONS = {
   warnRiskyExtensions: true,
@@ -953,8 +955,130 @@ function updateTaskCard(nodes, task) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Lịch sử tải: ghi các lượt đã hoàn tất (kể cả khi popup đóng, qua snapshot
+// GET_STATE/DOWNLOAD_PROGRESS từ offscreen) và hiển thị ngay trong popup.
+// Chỉ giữ metadata cục bộ: tên, dung lượng, thời gian, nơi lưu; không lưu URL/cookie.
+// ---------------------------------------------------------------------------
+
+function readHistory() {
+  const raw = readStorage(HISTORY_STORAGE_KEY, '');
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((r) => r && typeof r === 'object') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeHistory(records) {
+  writeStorage(HISTORY_STORAGE_KEY, JSON.stringify((Array.isArray(records) ? records : []).slice(0, HISTORY_LIMIT)));
+}
+
+function formatHistoryDateTime(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  try {
+    return new Date(n).toLocaleString('vi-VN');
+  } catch {
+    return '—';
+  }
+}
+
+function formatHistoryDuration(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  let totalSeconds = Math.round(n / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  totalSeconds -= hours * 3600;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds - minutes * 60;
+  if (hours > 0) return `${hours} giờ ${minutes} phút`;
+  if (minutes > 0) return `${minutes} phút ${seconds} giây`;
+  return `${seconds} giây`;
+}
+
+function syncCompletedHistory(list) {
+  if (!Array.isArray(list)) return;
+  const history = readHistory();
+  const known = new Set(history.map((r) => r && r.downloadId).filter(Boolean));
+  const added = [];
+  for (const task of list) {
+    if (!task || task.status !== 'completed' || !task.savedPath || !task.downloadId) continue;
+    if (known.has(task.downloadId)) continue;
+    known.add(task.downloadId);
+    const startedAt = Number(task.createdAt) || null;
+    const endedAt = Number(task.completedAt) || Date.now();
+    added.push({
+      downloadId: task.downloadId,
+      name: typeof task.filename === 'string' && task.filename ? task.filename : DEFAULT_FILENAME,
+      bytes: Number(task.totalBytes) || Number(task.downloadedBytes) || 0,
+      startedAt,
+      endedAt,
+      savedPath: String(task.savedPath),
+    });
+  }
+  if (added.length === 0) return;
+  writeHistory([...added.reverse(), ...history]);
+}
+
+function renderHistory() {
+  const listEl = document.getElementById('history-list');
+  if (!listEl) return;
+  const records = readHistory();
+  listEl.textContent = '';
+
+  if (records.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'hint';
+    empty.textContent = 'Chưa có lượt tải nào hoàn tất.';
+    listEl.appendChild(empty);
+    return;
+  }
+
+  for (const record of records.slice(0, HISTORY_LIMIT)) {
+    const dl = document.createElement('dl');
+    dl.className = 'facts history-record';
+    dl.style.marginBottom = '12px';
+
+    const started = formatHistoryDateTime(record.startedAt);
+    const ended = formatHistoryDateTime(record.endedAt);
+    const duration = formatHistoryDuration((Number(record.endedAt) || 0) - (Number(record.startedAt) || 0));
+    const timeText = `${started} – ${ended} (${duration})`;
+
+    const addFact = (label, value, wide) => {
+      const wrap = document.createElement('div');
+      wrap.className = wide ? 'fact fact--wide' : 'fact';
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      const dd = document.createElement('dd');
+      dd.textContent = value;
+      if (wide) dd.style.overflowWrap = 'anywhere';
+      wrap.append(dt, dd);
+      dl.appendChild(wrap);
+    };
+
+    addFact('Tên mục', record.name || DEFAULT_FILENAME, true);
+    addFact('Dung lượng', formatBytes(record.bytes), false);
+    addFact('Thời gian tải', timeText, true);
+    addFact('Địa chỉ lưu', record.savedPath || '—', true);
+
+    listEl.appendChild(dl);
+  }
+}
+
+const clearHistoryButton = document.getElementById('clear-history-button');
+if (clearHistoryButton) {
+  clearHistoryButton.addEventListener('click', () => {
+    writeHistory([]);
+    renderHistory();
+  });
+}
+
 function renderDownloadsList(list) {
   const safeList = Array.isArray(list) ? list : [];
+  syncCompletedHistory(safeList);
   state.tasks.clear();
   for (const task of safeList) {
     if (task && typeof task.downloadId === 'string') {
@@ -1278,6 +1402,7 @@ async function init() {
   ui.check.disabled = true;
   ui.fileInfo.hidden = true;
   ui.downloadsList.hidden = true;
+  renderHistory();
   clearError();
   clearNotice();
   clearDestError();

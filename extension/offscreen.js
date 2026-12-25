@@ -436,6 +436,7 @@ function serializeTask(task) {
     canCancel,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
+    completedAt: task.completedAt || null,
   };
 }
 
@@ -755,6 +756,7 @@ async function runTask(task) {
         }
       }
 
+      task.completedAt = Date.now();
       task.status = 'completed';
       if (task.scanStatus !== 'threat') task.error = '';
       task.statusText = `Hoàn tất: ${task.savedPath}`;
@@ -891,6 +893,7 @@ async function runTask(task) {
         }
       }
 
+      task.completedAt = Date.now();
       task.status = 'completed';
       if (task.scanStatus !== 'threat') task.error = '';
       task.statusText = `Hoàn tất: ${task.savedPath}`;
@@ -917,6 +920,7 @@ async function runTask(task) {
       task.tempName = '';
       task.controller = null;
 
+      task.completedAt = Date.now();
       task.status = 'completed';
       task.error = '';
       task.statusText = `Hoàn tất (Downloads): ${task.filename}`;
@@ -1115,6 +1119,7 @@ function handleStartDownload(payload) {
     lastBroadcastAt: 0,
     createdAt: now,
     updatedAt: now,
+    completedAt: null,
   };
 
   downloads.set(downloadId, task);
