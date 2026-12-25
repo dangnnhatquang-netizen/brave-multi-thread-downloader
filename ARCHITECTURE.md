@@ -14,7 +14,7 @@ The extension is split into four cleanly isolated execution contexts:
 | **UI (Action Popup / Tab)** | `extension/manager.html`, `manager.css`, `manager.js` | Renders form, per-file progress cards, security toggles, and capture filters; sends commands and renders `DOWNLOAD_PROGRESS` snapshots. **Never runs chunk `fetch()` loops.** | `chrome.runtime`, `chrome.permissions`, `chrome.runtime.sendNativeMessage` (`detectNativeHost`, `validateNativeDir`, `pickNativeFolder`, `hashNativeFile`), `localStorage` |
 | **Service Worker (Router)** | `extension/service-worker.js` | Intercepts `http(s)` downloads via `downloads.onDeterminingFilename`, applies size/domain capture filters, manages `offscreen.html` lifecycle (`ensureOffscreenDocument()`), routes UI ↔ Offscreen messages, executes `chrome.downloads` for OPFS exports, and bridges `native-bridge` ports to `connectNative`. | `chrome.downloads`, `chrome.offscreen`, `chrome.action`, `chrome.windows`, `chrome.tabs`, `chrome.runtime` (incl. `connectNative`) |
 | **Offscreen Document (Engine)** | `extension/offscreen.html`, `offscreen.js` | Runs the entire multi-threaded HTTP Range download engine in the background (`Map<downloadId, Task>`, max `MAX_CONCURRENT_FILES = 3`), Pause/Resume, Native Direct `writeAt` or OPFS writes, Magic Bytes verification, and post-download Defender scan triggers. | Web APIs (`fetch`, OPFS, `URL.createObjectURL`, `AbortController`, `localStorage`) + `chrome.runtime` messaging/ports |
-| **Native Helper (Windows Local)** | `native-host/Program.cs` → `SegmentedDownloaderHost.exe` | Offline C# .NET Framework helper (no network, no shell) speaking 4-byte length-prefixed JSON over stdin/stdout: positional `saveWriteAt`, `.meta.json` persistence, `savePause`/`saveEnd`/`saveAbort`, Mark of the Web (`Zone.Identifier`), Windows Defender scan (`MpCmdRun.exe`), `SHA-256` hashing, and `FolderBrowserDialog`. | Local Windows filesystem, Win32 `CreateFileW` (ADS), `MpCmdRun.exe`, `SHA256` |
+| **Native Helper (Windows Local)** | `native-host/Program.cs` → `SegmentedDownloaderHost.exe` | Local C# .NET Framework helper speaking 4-byte length-prefixed JSON over stdin/stdout. It exposes (a) local file IPC — positional `saveWriteAt`, `.meta.json` persistence, `savePause`/`saveEnd`/`saveAbort`, Mark of the Web (`Zone.Identifier`), Windows Defender scan (`MpCmdRun.exe`), `SHA-256` hashing, `FolderBrowserDialog`; and (b) an optional host-side HTTP Range downloader (`downloadStart`/`downloadPause`/`downloadCancel` plus `downloadProgress`/`downloadComplete`/`downloadError` events) that opens up to 16 sockets only to the download URL/redirects supplied by the extension, writes per-worker buffered ranges, and reports progress. No remote code, no shell commands, no telemetry. | Local Windows filesystem, Win32 `CreateFileW` (ADS), `MpCmdRun.exe`, `SHA256`, outbound HTTP(S) Range GET to the supplied download host and its redirects only |
 
 ---
 
@@ -48,11 +48,15 @@ The extension is split into four cleanly isolated execution contexts:
                     • downloads = new Map() (key: downloadId UUID)
                     • pumpQueue() enforces MAX_CONCURRENT_FILES = 3 active tasks
                     │
-                    ├─► Mode 'native' (when nativeAvailable && destDir):
-                    │     port 'native-bridge' ──► service-worker.js ──► SegmentedDownloaderHost.exe
-                    │     saveBegin(randomAccess) → saveWriteAt(offset, base64)
-                    │     → Pause: savePause(meta → .meta.json)
-                    │     → Done:  saveEnd(applyMotw) → (if scanWithDefender) SW_SCAN_FILE
+                    ├─► Mode 'native' (nativeAvailable && destDir):
+                    │     • Direct engine ON (default checkbox): host-side downloader
+                    │       downloadStart(url, ranges, cookie/UA) → host HTTP Range workers,
+                    │       per-worker FileStream + reused 2 MiB accumulator, 32 MiB steal
+                    │       threshold, downloadProgress events; pause/cancel → downloadPause/Cancel.
+                    │     • Direct engine OFF: extension fetch → native-bridge port
+                    │       saveBegin(randomAccess) → saveWriteAt(offset, base64 ≤ 2 MiB)
+                    │     → Pause: savePause/downloadPause (meta → .meta.json)
+                    │     → Done: saveEnd/downloadComplete(applyMotw) → (scanWithDefender) SW_SCAN_FILE
                     │
                     ├─► Mode 'opfs' (fallback when destDir is empty or helper unavailable):
                     │     OPFS createOpfsWriter({ resumeTempName }) + localStorage meta
@@ -70,7 +74,7 @@ The extension is split into four cleanly isolated execution contexts:
 ## 3. Multi-Download Management & Queueing
 
 - **Per-Task Isolation (`downloadId`):** Each download gets a unique `crypto.randomUUID()` key inside `offscreen.js`'s `downloads = new Map()` (insertion order = FIFO queue order).
-- **Independent State:** Every task owns its own `AbortController`, writer (`NativeDirectWriter` or `OpfsWriter`), `completedSegments: Set<number>`, EMA `speedTracker`, `securityOptions`, thread mode (`Auto (1–16)` via `chooseAutoThreads()` or manual `1–16`, with automatic step-down on HTTP `429`/`503`), and `status` (`queued | probing | downloading | paused | exporting | completed | cancelled | error`).
+- **Independent State:** Every task owns its own `AbortController`, writer (`NativeDirectWriter` or `OpfsWriter`), `completedSegments: Set<number>`, EMA `speedTracker`, `securityOptions`, thread mode (`Auto (1–16)` — `chooseAutoThreads()` for the browser fetch/OPFS/IPC engines and the more aggressive `chooseHostDirectThreads()` for the host-side direct engine — or manual `1–16`, with automatic step-down on HTTP `429`/`503` in the JS engine), and `status` (`queued | probing | downloading | paused | exporting | completed | cancelled | error`).
 - **Concurrency Cap:** `MAX_CONCURRENT_FILES = 3`. Additional downloads enter `queued`; `pumpQueue()` automatically promotes the next queued task whenever an active task transitions to `completed`, `paused`, `cancelled`, or `error`.
 - **Isolated Cancellation:** `CANCEL_DOWNLOAD` aborts only the targeted `downloadId` and cleans up its temporary files without affecting sibling downloads.
 
@@ -81,7 +85,7 @@ The extension is split into four cleanly isolated execution contexts:
 ### 4.1 Native Direct `writeAt` (`mode: 'native'`)
 - When a valid `destDir` and Native Helper are available, `offscreen.js` opens a `native-bridge` port to `service-worker.js` (which connects to `SegmentedDownloaderHost.exe`).
 - `saveBegin` creates `.sd-part-<guid>.tmp` with `FileOptions.RandomAccess`.
-- Completed HTTP Range chunks are sliced to ≤ 1 MiB (`NATIVE_CHUNK_BYTES`) and written directly at their exact byte offset via `saveWriteAt(offset, base64)` with strict bounds checking (`offset + len <= totalBytes`).
+- In IPC direct-writer mode, completed HTTP Range chunks are sliced to ≤ 2 MiB (`NATIVE_CHUNK_BYTES = 2 * 1024 * 1024`, ~2.67 MiB base64 per message) and written at their exact byte offset via `saveWriteAt(offset, base64)` with strict bounds checking (`offset + len <= totalBytes`). In host-side direct-engine mode, `SegmentedDownloaderHost.exe` performs the Range GETs itself, accumulates each worker's bytes in a reused 2 MiB buffer, and writes contiguous ranges through that worker's own `FileStream`; an idle worker steals half of the largest remaining range only when at least 32 MiB remains (`TryStealRange`), defaulting to 8 connections.
 - **Pause (`PAUSE_DOWNLOAD`):** Aborts active `fetch()` calls, invokes `savePause` to flush and close the `FileStream` while preserving `.sd-part-*.tmp`, and writes progress metadata (`id`, `url`, `filename`, `destDir`, `totalSize`, `chunkSize`, `etag`, `lastModified`, `completedSegments`, `mode`, `tempName`) to `.sd-part-*.tmp.meta.json`.
 - **Resume (`RESUME_DOWNLOAD`):** Re-probes the URL and validates via `verifyResumeProbe()` (`supportsRanges`, `totalBytes`, `etag`, `lastModified`). On match, reopens the temp file with `saveBegin({ resumeTempName })` (`FileMode.Open`) and passes `completedSegments` into `downloadSegments()` to skip already-downloaded chunks.
 - **Complete / Cancel:** `saveEnd` flushes/closes the stream, moves the temp file to a unique destination path (` (1)`, ` (2)`…), writes `Zone.Identifier` if `applyMotw` is enabled, and deletes `.meta.json`. `saveAbort` deletes both `.tmp` and `.meta.json`.

@@ -1,7 +1,7 @@
 # Technical Contract — Segmented Downloader (Local, MV3)
 
 Contract version: **v0.4.0** (2026-12-24).
-Defines module exports, internal message schemas, Native Host JSON protocol, and UI DOM invariants enforced by the automated test suite (`123/123 pass`).
+Defines module exports, internal message schemas, Native Host JSON protocol, and UI DOM invariants enforced by the automated test suite (`127/127 pass` on Node 24; the real-exe `tests/native-host.test.js` file is 8/8 on the built host).
 
 ---
 
@@ -9,7 +9,7 @@ Defines module exports, internal message schemas, Native Host JSON protocol, and
 
 - `manifest_version`: `3`
 - `minimum_chrome_version`: `"110"`
-- `permissions`: `["downloads", "nativeMessaging", "offscreen"]` (no `storage`, `tabs`, `cookies`, `webRequest`, or `scripting`).
+- `permissions`: `["downloads", "nativeMessaging", "offscreen", "cookies"]` (no `storage`, `tabs`, `webRequest`, or `scripting`). `cookies` is used only for the optional `chrome.cookies.getAll({ url })` lookup (`SW_GET_COOKIES`) when the user enables **Send cookies**, forwarding the download session cookie to the fetch/host direct engine.
 - `host_permissions`: `["<all_urls>"]`
 - `key`: Fixed public key pinning the Extension ID for Native Host `allowed_origins`.
 - `background`: `{ "service_worker": "service-worker.js", "type": "module" }`
@@ -22,7 +22,7 @@ Defines module exports, internal message schemas, Native Host JSON protocol, and
 ### 2.1 `extension/lib/http.js` (zero browser/Node dependencies)
 Required exports:
 - Constants: `MIN_THREADS` (`1`), `MAX_THREADS` (`16`), `DEFAULT_THREADS` (`4`), `MIN_CHUNK_SIZE` (`256 KiB`), `MAX_CHUNK_SIZE` (`8 MiB`), `DANGEROUS_EXTENSIONS`, `NON_EXECUTABLE_EXTENSIONS`.
-- URL & HTTP Range helpers: `validateHttpUrl(value)`, `originPatternForUrl(value)`, `normalizeThreads(value)`, `chooseAutoThreads(totalBytes, supportsRanges)`, `chooseChunkSize(totalBytes, threads)`, `makeSegments(totalBytes, chunkSize)`, `buildRangeHeader(start, end)`, `isRetryableStatus(status)`, `parseContentRange(value)`, `parseContentDisposition(value)`.
+- URL & HTTP Range helpers: `validateHttpUrl(value)`, `originPatternForUrl(value)`, `normalizeThreads(value)`, `chooseAutoThreads(totalBytes, supportsRanges)`, `chooseHostDirectThreads(totalBytes, supportsRanges)`, `chooseChunkSize(totalBytes, threads)`, `makeSegments(totalBytes, chunkSize)`, `buildRangeHeader(start, end)`, `isRetryableStatus(status)`, `parseContentRange(value)`, `parseContentDisposition(value)`.
 - Filename sanitization & local safety:
   - `sanitizeFilename(value, fallback = 'download.bin')`: basename across `/` and `\`, strips C0/C1 control chars and Unicode invisible/bidi spoofing chars (`[\u200B-\u200F\u202A-\u202E\u2066-\u2069]`), replaces `<>:"/\|?*` with `_`, trims leading/trailing spaces and dots, prefixes `_` for Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`–`COM9`, `LPT1`–`LPT9`), caps length at 180 UTF-16 code units while preserving short extensions.
   - `getFileExtension(filename)`: lowercase extension including dot (e.g., `'.exe'`).
@@ -43,12 +43,13 @@ Required exports:
 - `deleteOpfsTempFile(tempName)`, `cleanupStaleTempFiles({ maxAgeMs })`.
 
 ### 2.4 `extension/lib/native.js`
-- Constants: `NATIVE_HOST_NAME = 'com.segmenteddownloader.host'`, `NATIVE_CHUNK_BYTES = 1048576` (1 MiB).
+- Constants: `NATIVE_HOST_NAME = 'com.segmenteddownloader.host'`, `NATIVE_CHUNK_BYTES = 2 * 1024 * 1024` (2 MiB raw; ~2.67 MiB base64 per IPC message).
 - One-shot (`sendNativeMessage`): `detectNativeHost()`, `validateNativeDir(destDir)`, `pickNativeFolder(initial)`, `abortPausedNativeTemp(destDir, tempName)`, `scanNativeFile(filePath)`, `hashNativeFile(filePath)`.
 - Persistent port (`connectNative` / `portConnector`):
   - `saveFileToNative(file, filename, destDir, options)` (backward-compatible).
   - `moveFileToNative(sourcePath, destDir, options)`.
-  - `createNativeDirectWriter({ destDir, filename, totalBytes, resumeTempName, signal, chunkBytes, portConnector })` → `{ transferId, tempName, destDir, filename, writeAt(pos, bytes), saveMeta(meta), close({ applyMotw }), pause(meta), abort() }`.
+  - `createNativeDirectWriter({ destDir, filename, totalBytes, resumeTempName, signal, chunkBytes, portConnector })` → `{ transferId, tempName, destDir, filename, writeAt(pos, bytes), saveMeta(meta), close({ applyMotw }), pause(meta), abort() }` (extension-fetch → `saveWriteAt` IPC mode).
+  - `startNativeDirectDownload({ downloadId, url, destDir, filename, totalBytes, threads, ifRange, cookie, userAgent, checkMagicBytes, applyMotw, resumeTempName, ranges, onProgress, portConnector })` → `{ downloadId, tempName, destDir, filename, done, pause(meta), cancel() }` for the host-side `downloadStart` HTTP Range engine and its `downloadProgress`/`downloadComplete`/`downloadError` event stream.
 
 ---
 
@@ -68,7 +69,7 @@ All internal messages include an explicit `target` field to prevent listener col
 | UI → SW | `'service-worker'` | `UPDATE_CAPTURE_SETTINGS` | `{ minCaptureSizeBytes, ignoredDomains, domainRules }` → `{ ok, settings }` |
 | SW → Offscreen | `'offscreen'` | Forwards commands above after `ensureOffscreenDocument()` | Returns Offscreen response to UI |
 | Offscreen → UI | `'ui'` | `DOWNLOAD_PROGRESS` | `{ downloadId, task, downloads }` |
-| Offscreen → SW | `'service-worker'` | `SW_START_BLOB_DOWNLOAD`, `SW_CHECK_BROWSER_DOWNLOAD`, `SW_CANCEL_BROWSER_DOWNLOAD`, `SW_NATIVE_ABORT_PAUSED`, `SW_SCAN_FILE` | Executes SW-only APIs |
+| Offscreen → SW | `'service-worker'` | `SW_START_BLOB_DOWNLOAD`, `SW_CHECK_BROWSER_DOWNLOAD`, `SW_CANCEL_BROWSER_DOWNLOAD`, `SW_NATIVE_ABORT_PAUSED`, `SW_SCAN_FILE`, `SW_GET_COOKIES` | Executes SW-only APIs (`chrome.downloads`, `chrome.cookies`, native/Defender bridge) |
 | Offscreen ↔ SW | Port `'native-bridge'` | Bidirectional JSON pipe to `connectNative(NATIVE_HOST_NAME)` | Tears down both sides on disconnect |
 | UI → SW (legacy) | *(omitted)* | `take-pending-capture`, `register-export-filename` | Backward-compatible |
 
@@ -90,7 +91,7 @@ Chrome Native Messaging framing: 4-byte little-endian length prefix + UTF-8 JSON
 
 | `type` | Inputs | `ok: true` Response |
 |---|---|---|
-| `ping` | — | `{ hostVersion, platform: "win32" }` |
+| `ping` | — | `{ hostVersion, platform: "win32", supportsNativeDownload, defaultDownloadsDir }` |
 | `validateDir` | `destDir` | `{ destDir, destDirExists }` |
 | `pickFolder` | `initial?` | `{ cancelled, destDir? }` |
 | `saveBegin` | `destDir`, `filename`, `totalBytes`, `randomAccess?`, `resumeTempName?` | `{ transferId, destDir, filename, tempName }` |
@@ -103,11 +104,14 @@ Chrome Native Messaging framing: 4-byte little-endian length prefix + UTF-8 JSON
 | `moveFile` | `sourcePath`, `destDir`, `filename?` | `{ path, filename, bytes }` |
 | `scanFile` | `path` | `{ status: "clean"\|"threat"\|"unavailable"\|"error", exitCode, message }` |
 | `hashFile` | `path` | `{ sha256, bytes }` |
+| `downloadStart` | `downloadId`, `url`, `destDir`, `filename`, `totalBytes`, `threads?`, `cookie?`, `userAgent?`, `ifRange?`, `resumeTempName?`, `ranges?`, `checkMagicBytes?`, `applyMotw?` | `{ downloadId, destDir, filename, tempName, threads }`; then async events `downloadProgress` (`downloadedBytes`,`totalBytes`), `downloadComplete` (`path`,`filename`,`bytes`,`motwApplied`), `downloadError` (`error`) |
+| `downloadPause` | `downloadId`, `meta?` | `{ paused, tempName, downloadedBytes, remainingRanges }` |
+| `downloadCancel` | `downloadId` | `{ cancelled: true }` (deletes temp/meta) |
 
 ---
 
 ## 5. UI Contract (`extension/manager.html` / `manager.js`)
 
 - All dynamic text MUST use `textContent` (`innerHTML` is forbidden).
-- Key DOM IDs: `#url`, `#danger-warning`, `#dest-dir`, `#pick-folder-button`, `#native-status`, `#dest-error`, `#threads`, `#send-cookies`, `#start-button`, `#check-button`, `#status`, `#error`, `#notice`, `#file-info`, `#downloads-list`, `#security-settings` (`#opt-warn-risky`, `#opt-check-magic`, `#opt-apply-motw`, `#opt-scan-defender`), `#capture-settings` (`#min-capture-size`, `#ignored-domains`, `#domain-rule-size`, `#add-domain-rule-button`, `#domain-rules-list`).
+- Key DOM IDs: `#url`, `#danger-warning`, `#dest-dir`, `#pick-folder-button`, `#native-status`, `#native-direct-engine`, `#native-direct-hint`, `#dest-error`, `#threads`, `#send-cookies`, `#start-button`, `#check-button`, `#status`, `#error`, `#notice`, `#file-info`, `#downloads-list`, `#security-settings` (`#opt-warn-risky`, `#opt-check-magic`, `#opt-apply-motw`, `#opt-scan-defender`), `#capture-settings` (`#min-capture-size`, `#ignored-domains`, `#domain-rule-size`, `#add-domain-rule-button`, `#domain-rules-list`).
 - `localStorage` stores only local UI configuration (`destDir`, `minCaptureSizeBytes`, `domainRules`, `securityOptions`, and temporary OPFS pause metadata) — never download URL history.
