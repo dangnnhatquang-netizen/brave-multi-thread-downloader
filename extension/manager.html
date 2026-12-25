@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Popup tải file của Segmented Downloader: nhập URL, chọn thư mục lưu, số kết nối rồi bấm Tải ngay; tự bắt link khi bấm tải trên web.">
+  <title>Segmented Downloader</title>
+  <link rel="stylesheet" href="manager.css">
+</head>
+<body>
+  <main class="popup">
+    <header class="top">
+      <span class="brand-mark" aria-hidden="true">SD</span>
+      <div class="top-heading">
+        <h1>Segmented Downloader</h1>
+        <p class="tagline">Tải đa kết nối · chạy local</p>
+      </div>
+    </header>
+
+    <section class="card" aria-label="Tải file">
+      <div class="field">
+        <label for="url">URL file cần tải</label>
+        <input
+          id="url"
+          name="url"
+          type="url"
+          inputmode="url"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="https://…/file.zip"
+          aria-describedby="url-hint"
+        >
+        <p class="hint" id="url-hint">Chỉ http(s). Bấm tải trên web để tự bắt link.</p>
+        <p id="danger-warning" class="danger-warning" role="alert" hidden></p>
+      </div>
+
+      <div class="field">
+        <label for="dest-dir">Thư mục lưu file</label>
+        <div class="dest-row">
+          <input
+            id="dest-dir"
+            name="dest-dir"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Để trống: Downloads của Brave"
+            aria-describedby="dest-hint native-status"
+            disabled
+          >
+          <button id="pick-folder-button" class="btn btn-secondary btn-compact" type="button" disabled>Chọn…</button>
+        </div>
+        <p class="hint" id="dest-hint">
+          Nhập đường dẫn tuyệt đối (vd <code>D:\Downloads\Phim</code>) hoặc bấm <strong>Chọn…</strong>;
+          để trống = Downloads của Brave. Thư mục tự tạo nếu chưa có.
+        </p>
+        <p class="native-status" id="native-status" role="status" aria-live="polite">Đang kiểm tra native helper...</p>
+        <p class="hint dest-error" id="dest-error" role="alert" hidden></p>
+      </div>
+
+      <div class="field-grid">
+        <div class="field">
+          <label for="threads">Số kết nối</label>
+          <select id="threads" name="threads" aria-describedby="threads-hint">
+            <option value="auto" selected>Auto (1–16)</option>
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+            <option value="5">5</option>
+            <option value="6">6</option>
+            <option value="7">7</option>
+            <option value="8">8</option>
+            <option value="9">9</option>
+            <option value="10">10</option>
+            <option value="11">11</option>
+            <option value="12">12</option>
+            <option value="13">13</option>
+            <option value="14">14</option>
+            <option value="15">15</option>
+            <option value="16">16</option>
+          </select>
+          <p class="hint" id="threads-hint">Auto (1–16) hoặc chọn 1–16 kết nối.</p>
+        </div>
+
+        <div class="field check-field">
+          <label class="check" for="send-cookies">
+            <input id="send-cookies" name="send-cookies" type="checkbox" checked>
+            <span>Gửi cookie của trình duyệt</span>
+          </label>
+          <p class="hint">Giống tải thường; tắt nếu không muốn gửi cookie.</p>
+        </div>
+      </div>
+
+      <div class="field check-field">
+        <label class="check" for="native-direct-engine">
+          <input id="native-direct-engine" name="native-direct-engine" type="checkbox" checked disabled>
+          <span>Tải đa socket TCP trực tiếp qua Native Host (tối đa 16 socket)</span>
+        </label>
+        <p class="hint" id="native-direct-hint">
+          Bật: Native Host tự mở tới 16 socket TCP độc lập và ghi thẳng ra đĩa (tốc độ cao kiểu NDM/IDM).
+          Tắt: tải qua trình duyệt như cũ. Không có Native Host: tự dùng OPFS.
+        </p>
+      </div>
+
+      <div class="actions">
+        <button id="start-button" class="btn btn-primary" type="button" disabled>Tải ngay</button>
+        <button id="check-button" class="btn btn-secondary" type="button" disabled>Kiểm tra link</button>
+      </div>
+
+      <p class="status-line">
+        <span class="status-label">Trạng thái</span>
+        <span id="status" role="status" aria-live="polite" aria-atomic="true">Dán URL, chọn thư mục và số kết nối rồi bấm “Tải ngay”.</span>
+      </p>
+
+      <div id="error" class="error" role="alert" aria-atomic="true" hidden></div>
+      <div id="notice" class="notice" role="status" aria-atomic="true" hidden></div>
+    </section>
+
+    <section id="file-info" class="card file-info" hidden aria-labelledby="file-info-title">
+      <h2 id="file-info-title">Thông tin file</h2>
+      <dl class="facts">
+        <div class="fact fact--wide">
+          <dt>Tên file</dt>
+          <dd id="file-name">—</dd>
+        </div>
+        <div class="fact">
+          <dt>Dung lượng</dt>
+          <dd id="file-size">—</dd>
+        </div>
+        <div class="fact">
+          <dt>Chia đoạn</dt>
+          <dd id="range-status">—</dd>
+        </div>
+        <div class="fact fact--wide">
+          <dt>Cách chia</dt>
+          <dd id="chunk-info">—</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section id="downloads-list" class="downloads-list" hidden aria-label="Danh sách lượt tải"></section>
+
+    <details class="help" id="security-settings">
+      <summary>Kiểm tra an toàn</summary>
+      <div class="settings-grid">
+        <label class="check" for="opt-warn-risky">
+          <input id="opt-warn-risky" name="warnRiskyExtensions" type="checkbox" checked>
+          <span>Cảnh báo đuôi file nguy hiểm (.exe, .msi, .bat, .ps1…)</span>
+        </label>
+        <label class="check" for="opt-check-magic">
+          <input id="opt-check-magic" name="checkMagicBytes" type="checkbox" checked>
+          <span>Kiểm tra chữ ký file / chặn giả mạo đuôi (Magic Bytes)</span>
+        </label>
+        <label class="check" for="opt-apply-motw">
+          <input id="opt-apply-motw" name="applyMotw" type="checkbox" checked>
+          <span>Gắn nhãn Zone.Identifier cho Windows SmartScreen</span>
+        </label>
+        <label class="check" for="opt-scan-defender">
+          <input id="opt-scan-defender" name="scanWithDefender" type="checkbox">
+          <span>Quét bằng Windows Defender sau khi tải</span>
+        </label>
+      </div>
+    </details>
+
+    <details class="help" id="capture-settings">
+      <summary>Bộ lọc bắt link (kích thước tối thiểu &amp; domain ngoại lệ)</summary>
+      <div class="settings-grid">
+        <div class="field">
+          <label for="min-capture-size">Bỏ qua file nhỏ hơn</label>
+          <select id="min-capture-size" name="min-capture-size">
+            <option value="0" selected>Không giới hạn (mặc định)</option>
+            <option value="1048576">1 MB</option>
+            <option value="5242880">5 MB</option>
+            <option value="10485760">10 MB</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ignored-domains">Domain ngoại lệ (không bắt link)</label>
+          <div class="domain-add-row">
+            <input
+              id="ignored-domains"
+              name="ignored-domains"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="vd: github.com, docs.google.com"
+            >
+            <select id="domain-rule-size" name="domain-rule-size" aria-label="Ngưỡng dung lượng cho domain">
+              <option value="0">Tất cả</option>
+              <option value="1048576" selected>1MB</option>
+              <option value="5242880">5MB</option>
+              <option value="10485760">10MB</option>
+              <option value="52428800">50MB</option>
+              <option value="104857600">100MB</option>
+            </select>
+            <button id="add-domain-rule-button" class="btn btn-primary btn-compact" type="button">Xác nhận</button>
+          </div>
+          <p class="hint">Nhập 1 hoặc nhiều domain (cách nhau bằng dấu phẩy), chọn ngưỡng rồi bấm <strong>Xác nhận</strong>.</p>
+          <div id="domain-rules-list" class="domain-chips" aria-label="Danh sách domain đã lưu"></div>
+        </div>
+      </div>
+    </details>
+
+    <details class="help">
+      <summary>Cách hoạt động &amp; quyền</summary>
+      <p>
+        Bạn bấm tải trên web → extension bắt link <code>http(s)</code>, hủy lượt tải mặc định và mở
+        popup này với URL đã điền sẵn. Chọn thư mục, số kết nối rồi bấm <strong>Tải ngay</strong>.
+        Với link đã bắt từ web, nếu server không hỗ trợ chia đoạn, extension tự chuyển sang tải
+        thường; link tự nhập/sửa chỉ báo lỗi.
+      </p>
+      <p>
+        Quyền: <code>downloads</code>, <code>&lt;all_urls&gt;</code> và
+        <code>nativeMessaging</code> (để ghi vào thư mục bạn chọn; cần native helper local, không
+        mạng). Chưa cài helper thì file chỉ lưu vào Downloads. Đóng popup giữa chừng sẽ dừng lượt
+        tải; không tự tải tiếp. Không log URL/cookie; chỉ lưu đường dẫn thư mục đích.
+      </p>
+    </details>
+  </main>
+
+  <script type="module" src="manager.js"></script>
+</body>
+</html>

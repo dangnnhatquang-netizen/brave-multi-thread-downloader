@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+
+# Test / benchmark scratch
+.native-test-*/
+.netbench/
+.diskbench/
+sd-check*/
+
+# Logs
+*.log
+
+# Internal agent handoff bundle (local-only packaging of the whole tree + machine paths)
+/HANDOFF-full-project.md
